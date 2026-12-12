@@ -82,12 +82,17 @@ does not offer a transfer that is still running.
   on continue.
 - A move removes originals only after all copies and their folders are synced, and keeps an original that
   changed after it was copied.
-- On continue, a finished file is skipped if it still has the recorded size and time. The file that was
-  started but not finished is removed and copied again, but only if it is the one this transfer created (by
-  creation time, else because its content is the beginning of the original).
+- The log is synced about once a second, so a power loss takes at most its last second.
+- On continue, a finished file is skipped if the original still has the recorded size and time and the copy has
+  them too. A copy with another time is compared with the original. The file that was started but not finished
+  is removed and copied again, but only if it is the one this transfer created (by creation time, else because
+  its content is the beginning of the original). The same goes for an incomplete file whose log line was lost:
+  it must be newer than the transfer, and all its content the beginning of the original.
+- Removing a transfer from the list removes its incomplete file, also without the original's drive. If the
+  file system has no creation times to recognize it by, the transfer stays in the list until the drive is back.
 - A missing source or target folder, or an empty mount point, is an error ("connect the drive"), never a
   finished transfer.
-- 50 finished transfers are kept, cancelled ones are dropped.
+- 50 finished transfers are kept, without their logs; cancelled ones are dropped.
 
 The CRC check computes a CRC32 while copying, syncs the copy, drops it from the page cache
 (`posix_fadvise`) and reads it back. A network server can still answer from its own cache.
@@ -108,7 +113,7 @@ of at most 256 files or 64 MiB.
 | 1,000 files of 8 KiB, seconds | one by one | 16 at a time |
 |---|---|---|
 | SSD (ext4) | 4.3 | under 1 |
-| SSD, CRC check | 6.1 | under 1 |
+| SSD, CRC check | 6.1 | 0.7 to 1.3 |
 | Network share (SMB) | 29.2 | 3.8 (3.1 to 4.9) |
 | Network share, CRC check | 38.3 | 4.1 (3.5 to 4.6) |
 

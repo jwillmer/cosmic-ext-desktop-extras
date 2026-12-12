@@ -187,11 +187,20 @@ ok
 step "copy with CRC check"
 echo true > "$CONFIG/verify_transfers"
 open_window "$W/src"; open_window "$OUT/three"
+before="$(ls "$JOURNAL"/*.log)"
 copy_sources c; paste_into "$OUT/three"
+# The log is emptied when the transfer is done, so it is recorded while the copy runs.
+new_log() { log="$(comm -13 <(echo "$before") <(ls "$JOURNAL"/*.log))"; [[ -n "$log" ]]; }
+until_true "$WAIT" new_log || fail "no transfer started"
+tail -n +1 -f "$log" > "$W/checked.log" 2>/dev/null & PIDS+=($!)
 until_true $((3 * WAIT)) is_state "$OUT/three" Done || fail "state is $(state_of "$OUT/three")"
 same "$OUT/three"
-log="$(ls "$JOURNAL"/*.log | tail -1)"
-grep -q '"safe":true' "$log" && ! grep -q '"safe":false' "$log" || fail "not every file was checked"
+# Without the check, small files are not "safe" yet when they are logged.
+while read -r name; do
+  grep -F '"Done"' "$W/checked.log" | grep -F "/$name\"" | grep -q '"safe":true' || fail "$name was not checked"
+done < <(find "$W/src" -type f -size -1024k -printf '%f\n')
+! grep -q '"safe":false' "$W/checked.log" || fail "not every file was checked"
+[[ ! -s "$log" ]] || fail "the log of the finished copy was not emptied"
 close_all; rm "$CONFIG/verify_transfers"
 ok
 
