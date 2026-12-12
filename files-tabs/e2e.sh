@@ -29,6 +29,14 @@ cleanup() {
   kill $(jobs -p) "${PIDS[@]}" 2>/dev/null
   [[ -z "${SWAYSOCK:-}" ]] || swaymsg -q exit 2>/dev/null
   sleep 1
+  # The D-Bus daemon and the gvfs services it started do not end by themselves. Each one left behind keeps
+  # looking at every mounted drive. They are known by the runtime folder in their environment.
+  for signal in TERM KILL; do
+    for proc in /proc/[0-9]*; do
+      ! grep -qzxF "XDG_RUNTIME_DIR=$W/run" "$proc/environ" 2>/dev/null || kill -$signal "${proc#/proc/}" 2>/dev/null
+    done
+    sleep 0.5
+  done
   ! mountpoint -q "$W/run/gvfs" || fusermount3 -u "$W/run/gvfs" 2>/dev/null
   rm -rf "${OUT:?}" "${SHM:?}" "${W:?}/src" "${W:?}/moved"
   if [[ $status -ne 0 || -n "${E2E_KEEP:-}" ]]; then echo "Logs and screenshots: $W"

@@ -9,6 +9,7 @@ were tested on. It also:
 - copies and moves [one after the other](#transfer-queue) instead of all at once, continues them
   after a crash or a restart, and can check every copy
 - opens, tests and creates [7z archives](#archives), and opens RAR and ISO files
+- opens windows faster when many drives or network shares are connected
 - gives folders [their own icon](#folder-icons)
 
 The counts need the Taskbar; everything else works without it.

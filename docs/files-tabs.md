@@ -115,6 +115,21 @@ of at most 256 files or 64 MiB.
 Through the real window. The share with 16 at a time: average and range of four runs each, taken in turns; the
 others: one run. For files this small the check costs little, because most of the time goes into creating them.
 
+## Opening a window
+
+The sidebar shows a full or an empty trash can, and stock COSMIC Files asks the trash service (`gvfsd-trash`) for
+that about 20 times while a window opens. The window stands still for each answer, and the service looks for a
+trash folder on every mounted drive and network share each time. With many shares a window needs seconds to
+appear. `Trash::is_empty` (`src/trash/mod.rs`) now remembers the answer for 10 seconds, or until the trash reports
+a change.
+
+Time until a window shows its first picture, with 18 network shares, five runs each:
+
+| | Seconds |
+|---|---|
+| Stock COSMIC Files | 1.0 to 2.9 |
+| Remembered answer | 0.2 to 0.5 |
+
 ## Lists and messages
 
 `src/operation/words.rs` (texts) and `src/operation_list.rs` (widgets) keep dialogs and the history readable with

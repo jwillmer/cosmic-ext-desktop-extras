@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:26:52 +0100
-Subject: [PATCH 10/12] Keep originals and foreign files safe when transfers
+Subject: [PATCH 10/13] Keep originals and foreign files safe when transfers
  stop, fail or continue
 
 A missing source never counts as copied. Only the incomplete file this transfer made is removed.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Wed, 11 Nov 2026 00:38:32 +0100
-Subject: [PATCH 01/12] Publish per-window tab and item counts for taskbar
+Subject: [PATCH 01/13] Publish per-window tab and item counts for taskbar
  applets
 
 Write $XDG_RUNTIME_DIR/cosmic-files-tabs/<pid>.json with the window
