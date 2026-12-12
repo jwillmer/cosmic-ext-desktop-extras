@@ -1,0 +1,526 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Sat, 12 Dec 2026 16:15:38 +0100
+Subject: [PATCH 03/11] Run long file operations one after the other
+
+Copies, moves between file systems, compressing and extracting wait for their turn instead of
+running at once. A waiting operation can be started by hand or cancelled.
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index 6dc520d..9c2c48d 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -212,6 +212,8 @@ pending = Ausstehend
+ progress = { $percent } %
+ progress-cancelled = { $percent } %, abgeschlossen
+ progress-paused = { $percent } %, pausiert
++progress-waiting = wartet
++start-now = Jetzt starten
+ failed = Fehlgeschlagen
+ complete = Abgeschlossen
+ compressing =
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 4400c08..3b34de3 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -211,6 +211,8 @@ progress = {$percent}%
+ progress-cancelled = {$percent}%, cancelled
+ progress-failed = {$percent}%, failed
+ progress-paused = {$percent}%, paused
++progress-waiting = waiting
++start-now = Start now
+ failed = Failed
+ complete = Complete
+ compressing = Compressing {$items} {$items ->
+diff --git a/src/app.rs b/src/app.rs
+index 359d481..9fd8e46 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -74,8 +74,8 @@ use crate::mounter::{
+     MOUNTERS, MounterAuth, MounterItem, MounterItems, MounterKey, MounterMessage,
+ };
+ use crate::operation::{
+-    Controller, Operation, OperationError, OperationErrorType, OperationSelection, ReplaceResult,
+-    copy_unique_path,
++    Controller, ControllerState, Operation, OperationError, OperationErrorType, OperationQueue,
++    OperationSelection, ReplaceResult, copy_unique_path, is_queued,
+ };
+ use crate::spawn_detached::spawn_detached;
+ use crate::tab::{self, HOVER_DURATION, HeadingOptions, SORT_OPTION_FALLBACK, Tab};
+@@ -744,6 +744,7 @@ pub struct App {
+     overlap: FxHashMap<String, (window::Id, Rectangle)>,
+     pending_operation_id: u64,
+     pending_operations: BTreeMap<u64, (Operation, Controller)>,
++    operation_queue: OperationQueue,
+     progress_operations: BTreeSet<u64>,
+     complete_operations: BTreeMap<u64, Operation>,
+     failed_operations: BTreeMap<u64, (Operation, Controller, String)>,
+@@ -1256,6 +1257,13 @@ impl App {
+         let compio_tx = self.compio_tx.clone();
+ 
+         self.pending_operation_id += 1;
++        if is_queued(&operation)
++            && self
++                .operation_queue
++                .add(id, is_paused(&self.pending_operations))
++        {
++            controller.pause();
++        }
+         if operation.show_progress_notification() {
+             self.progress_operations.insert(id);
+         }
+@@ -1272,7 +1280,12 @@ impl App {
+ 
+             _ = compio_tx
+                 .send(Box::pin(async move {
+-                    let msg = match operation.perform(&msg_tx_clone, controller).await {
++                    // An operation that waits for its turn does no work until it is unpaused.
++                    let result = match controller.check().await {
++                        Ok(()) => operation.perform(&msg_tx_clone, controller).await,
++                        Err(state) => Err(OperationError::from_state(state, &controller)),
++                    };
++                    let msg = match result {
+                         Ok(result_paths) => Message::PendingComplete(id, result_paths),
+                         Err(err) => Message::PendingError(id, err),
+                     };
+@@ -1288,6 +1301,20 @@ impl App {
+         .map(cosmic::Action::App)
+     }
+ 
++    /// Starts the next waiting operation when none is running.
++    fn start_next_operation(&mut self) {
++        while let Some(id) = self
++            .operation_queue
++            .next(is_paused(&self.pending_operations))
++        {
++            if let Some((_, controller)) = self.pending_operations.get(&id) {
++                controller.unpause();
++                return;
++            }
++            self.operation_queue.ended(id);
++        }
++    }
++
+     /// Will join operations together into a single task that will return a single
+     /// Message::PendingResults message when all operations are complete.
+     fn join_operations(&mut self, operations: Vec<Operation>) -> Task<Message> {
+@@ -1328,6 +1355,7 @@ impl App {
+         for (id, op_sel_pending) in completed {
+             op_sel.ignored.extend(op_sel_pending.ignored);
+             op_sel.selected.extend(op_sel_pending.selected);
++            self.operation_queue.ended(id);
+             if let Some((op, _)) = self.pending_operations.remove(&id) {
+                 // Show toast for some operations
+                 if let Some(description) = op.toast() {
+@@ -1377,6 +1405,7 @@ impl App {
+                 self.complete_operations.insert(id, op);
+             }
+         }
++        self.start_next_operation();
+         // Close progress notification if all relevant operations are finished
+         if !self
+             .pending_operations
+@@ -1397,6 +1426,7 @@ impl App {
+         let mut tasks = Vec::new();
+         let mut failed = Vec::new();
+         for (id, err) in errors.into_iter() {
++            self.operation_queue.ended(id);
+             if let Some((op, controller)) = self.pending_operations.remove(&id) {
+                 // Only show dialog if not cancelled
+                 if !controller.is_cancelled() {
+@@ -1417,6 +1447,7 @@ impl App {
+                     .insert(id, (op, controller, err.to_string()));
+             }
+         }
++        self.start_next_operation();
+         if !failed.is_empty() {
+             tasks.push(
+                 self.dialog_pages
+@@ -2021,6 +2052,12 @@ impl App {
+             let mut section = widget::settings::section().title(fl!("pending"));
+             for (id, (op, controller)) in self.pending_operations.iter().rev() {
+                 let progress = controller.progress();
++                let waiting = self.operation_queue.is_waiting(*id);
++                let state = if waiting {
++                    ControllerState::Waiting
++                } else {
++                    controller.state()
++                };
+                 section = section.add(widget::column::with_children([
+                     widget::row::with_children([
+                         widget::determinate_linear(progress)
+@@ -2034,7 +2071,11 @@ impl App {
+                                 ))
+                                 .on_press(Message::PendingPause(*id, false))
+                                 .padding(8),
+-                                widget::text::body(fl!("resume")),
++                                widget::text::body(if waiting {
++                                    fl!("start-now")
++                                } else {
++                                    fl!("resume")
++                                }),
+                                 widget::tooltip::Position::Top,
+                             )
+                             .into()
+@@ -2061,7 +2102,7 @@ impl App {
+                     ])
+                     .align_y(Alignment::Center)
+                     .into(),
+-                    widget::text::body(op.pending_text(progress, controller.state())).into(),
++                    widget::text::body(op.pending_text(progress, state)).into(),
+                 ]));
+             }
+             children.push(section.into());
+@@ -2415,6 +2456,7 @@ impl Application for App {
+             overlap: FxHashMap::default(),
+             pending_operation_id: 0,
+             pending_operations: BTreeMap::new(),
++            operation_queue: OperationQueue::default(),
+             progress_operations: BTreeSet::new(),
+             complete_operations: BTreeMap::new(),
+             failed_operations: BTreeMap::new(),
+@@ -4104,6 +4146,7 @@ impl Application for App {
+                 self.clipboard_cache = cache;
+             }
+             Message::PendingCancel(id) => {
++                self.operation_queue.cancel(id);
+                 if let Some((_, controller)) = self.pending_operations.get(&id) {
+                     controller.cancel();
+                     self.progress_operations.remove(&id);
+@@ -4111,6 +4154,7 @@ impl Application for App {
+             }
+             Message::PendingCancelAll => {
+                 for (id, (_, controller)) in &self.pending_operations {
++                    self.operation_queue.cancel(*id);
+                     controller.cancel();
+                     self.progress_operations.remove(id);
+                 }
+@@ -4131,6 +4175,9 @@ impl Application for App {
+                 ]);
+             }
+             Message::PendingPause(id, pause) => {
++                if !pause {
++                    self.operation_queue.start_now(id);
++                }
+                 if let Some((_, controller)) = self.pending_operations.get(&id) {
+                     if pause {
+                         controller.pause();
+@@ -4140,10 +4187,10 @@ impl Application for App {
+                 }
+             }
+             Message::PendingPauseAll(pause) => {
+-                for (_, controller) in self.pending_operations.values() {
++                for (id, (_, controller)) in &self.pending_operations {
+                     if pause {
+                         controller.pause();
+-                    } else {
++                    } else if !self.operation_queue.is_waiting(*id) {
+                         controller.unpause();
+                     }
+                 }
+@@ -4766,9 +4813,10 @@ impl Application for App {
+                             for path in &*recently_trashed {
+                                 for item in &items {
+                                     if let ItemMetadata::Trash { ref entry, .. } = item.metadata
+-                                        && &entry.original_path == path {
+-                                            paths.push(entry.clone());
+-                                        }
++                                        && &entry.original_path == path
++                                    {
++                                        paths.push(entry.clone());
++                                    }
+                                 }
+                             }
+                         }
+@@ -6983,6 +7031,15 @@ impl Application for App {
+     }
+ }
+ 
++/// Tells the operation queue which operations are paused.
++fn is_paused(pending: &BTreeMap<u64, (Operation, Controller)>) -> impl Fn(u64) -> bool + '_ {
++    |id| {
++        pending
++            .get(&id)
++            .is_some_and(|(_, controller)| controller.is_paused())
++    }
++}
++
+ // Utilities to build a temporary file hierarchy for tests.
+ //
+ // Ideally, tests would use the cap-std crate which limits path traversal.
+diff --git a/src/operation/controller.rs b/src/operation/controller.rs
+index 691316c..053d638 100644
+--- a/src/operation/controller.rs
++++ b/src/operation/controller.rs
+@@ -11,6 +11,8 @@ pub enum ControllerState {
+     Failed,
+     Paused,
+     Running,
++    /// Shown for a paused operation that waits for its turn (see `OperationQueue`); never stored.
++    Waiting,
+ }
+ 
+ #[derive(Debug)]
+@@ -42,14 +44,16 @@ impl Default for Controller {
+ impl Controller {
+     pub async fn check(&self) -> Result<(), ControllerState> {
+         loop {
++            // Created before the state is read, so a change in between is not missed.
++            let notified = self.inner.notify.notified();
+             match self.state() {
+                 ControllerState::Cancelled => return Err(ControllerState::Cancelled),
+                 ControllerState::Failed => return Err(ControllerState::Failed),
+-                ControllerState::Paused => (),
++                ControllerState::Paused | ControllerState::Waiting => (),
+                 ControllerState::Running => return Ok(()),
+             }
+ 
+-            self.inner.notify.notified().await;
++            notified.await;
+         }
+     }
+ 
+diff --git a/src/operation/mod.rs b/src/operation/mod.rs
+index 2f681d9..cf5358e 100644
+--- a/src/operation/mod.rs
++++ b/src/operation/mod.rs
+@@ -23,6 +23,9 @@ pub mod controller;
+ pub use notifiers::*;
+ mod notifiers;
+ 
++pub use self::queue::{OperationQueue, is_queued};
++pub mod queue;
++
+ pub use self::reader::OpReader;
+ pub mod reader;
+ 
+@@ -498,6 +501,7 @@ impl Operation {
+             ControllerState::Paused => fl!("progress-paused", percent = percent),
+             ControllerState::Cancelled => fl!("progress-cancelled", percent = percent),
+             ControllerState::Failed => fl!("progress-failed", percent = percent),
++            ControllerState::Waiting => fl!("progress-waiting"),
+         };
+         match self {
+             Self::Compress { paths, to, .. } => fl!(
+diff --git a/src/operation/queue.rs b/src/operation/queue.rs
+new file mode 100644
+index 0000000..f2ae286
+--- /dev/null
++++ b/src/operation/queue.rs
+@@ -0,0 +1,216 @@
++//! Runs long file operations (copy, move between file systems, compress, extract) one after the
++//! other instead of all at once. Parallel copies on one disk or network share slow each other down.
++//!
++//! An operation that has to wait is paused before it does any work and starts when the running one
++//! ends. The user can start a waiting operation right away. An operation the user paused does not
++//! hold up the ones behind it once another operation ends.
++
++use std::collections::BTreeSet;
++use std::fs;
++use std::path::{Path, PathBuf};
++
++use super::Operation;
++
++#[derive(Debug, Default)]
++pub struct OperationQueue {
++    /// Queued operations that were started and have not ended.
++    started: BTreeSet<u64>,
++    /// Operations that wait for their turn, oldest first.
++    waiting: BTreeSet<u64>,
++}
++
++impl OperationQueue {
++    /// Adds a new operation. Returns whether it has to wait.
++    pub fn add(&mut self, id: u64, is_paused: impl Fn(u64) -> bool) -> bool {
++        let wait = !self.waiting.is_empty() || self.is_busy(is_paused);
++        if wait {
++            self.waiting.insert(id);
++        } else {
++            self.started.insert(id);
++        }
++        wait
++    }
++
++    pub fn is_waiting(&self, id: u64) -> bool {
++        self.waiting.contains(&id)
++    }
++
++    /// The user starts an operation without waiting for its turn.
++    pub fn start_now(&mut self, id: u64) {
++        if self.waiting.remove(&id) {
++            self.started.insert(id);
++        }
++    }
++
++    /// Drops a waiting operation, so a cancelled one is never started.
++    pub fn cancel(&mut self, id: u64) {
++        self.waiting.remove(&id);
++    }
++
++    /// Forgets an operation that completed, failed or was cancelled.
++    pub fn ended(&mut self, id: u64) {
++        self.started.remove(&id);
++        self.waiting.remove(&id);
++    }
++
++    /// The operation to start now, if none is running.
++    pub fn next(&mut self, is_paused: impl Fn(u64) -> bool) -> Option<u64> {
++        if self.is_busy(is_paused) {
++            return None;
++        }
++        let id = self.waiting.pop_first()?;
++        self.started.insert(id);
++        Some(id)
++    }
++
++    fn is_busy(&self, is_paused: impl Fn(u64) -> bool) -> bool {
++        self.started.iter().any(|&id| !is_paused(id))
++    }
++}
++
++/// Whether an operation takes its turn in the queue. Quick ones (rename, trash, a move inside one
++/// file system) always start at once.
++pub fn is_queued(operation: &Operation) -> bool {
++    match operation {
++        Operation::Compress { .. } | Operation::Copy { .. } | Operation::Extract { .. } => true,
++        Operation::Move { paths, to, .. } => {
++            let mounts = fs::read_to_string("/proc/self/mountinfo")
++                .map(|s| mount_points(&s))
++                .unwrap_or_default();
++            crosses_mounts(&mounts, paths, to)
++        }
++        _ => false,
++    }
++}
++
++/// Mount points from `/proc/self/mountinfo` (field 5, with octal escapes).
++fn mount_points(mountinfo: &str) -> Vec<PathBuf> {
++    mountinfo
++        .lines()
++        .filter_map(|line| line.split(' ').nth(4))
++        .map(|path| {
++            PathBuf::from(
++                path.replace("\\040", " ")
++                    .replace("\\011", "\t")
++                    .replace("\\012", "\n")
++                    .replace("\\134", "\\"),
++            )
++        })
++        .collect()
++}
++
++/// Whether a source is below another mount point than `to`. Only compares paths, so it never waits
++/// for a slow or unreachable network share.
++fn crosses_mounts(mounts: &[PathBuf], paths: &[PathBuf], to: &Path) -> bool {
++    let mount_of = |path: &Path| {
++        mounts
++            .iter()
++            .filter(|mount| path.starts_with(mount))
++            .max_by_key(|mount| mount.components().count())
++    };
++    let to = mount_of(to);
++    paths.iter().any(|path| mount_of(path) != to)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn running(_: u64) -> bool {
++        false
++    }
++
++    #[test]
++    fn runs_one_after_the_other_in_order() {
++        let mut queue = OperationQueue::default();
++        assert!(!queue.add(1, running));
++        assert!(queue.add(2, running));
++        assert!(queue.add(3, running));
++        assert_eq!(queue.next(running), None);
++        queue.ended(1);
++        assert_eq!(queue.next(running), Some(2));
++        assert!(!queue.is_waiting(2));
++        assert_eq!(queue.next(running), None);
++        queue.ended(2);
++        assert_eq!(queue.next(running), Some(3));
++        queue.ended(3);
++        assert_eq!(queue.next(running), None);
++        assert!(!queue.add(4, running));
++    }
++
++    #[test]
++    fn started_by_hand_still_holds_the_rest() {
++        let mut queue = OperationQueue::default();
++        queue.add(1, running);
++        queue.add(2, running);
++        queue.add(3, running);
++        queue.start_now(3);
++        assert!(!queue.is_waiting(3));
++        queue.ended(1);
++        assert_eq!(queue.next(running), None);
++        queue.ended(3);
++        assert_eq!(queue.next(running), Some(2));
++    }
++
++    #[test]
++    fn cancelled_while_waiting_is_never_started() {
++        let mut queue = OperationQueue::default();
++        queue.add(1, running);
++        queue.add(2, running);
++        queue.add(3, running);
++        queue.cancel(2);
++        queue.ended(1);
++        assert_eq!(queue.next(running), Some(3));
++    }
++
++    #[test]
++    fn paused_by_the_user_does_not_hold_the_queue() {
++        let mut queue = OperationQueue::default();
++        queue.add(1, running);
++        queue.add(2, running);
++        queue.add(3, running);
++        queue.start_now(2);
++        queue.ended(2);
++        assert_eq!(queue.next(|id| id == 1), Some(3));
++        queue.ended(3);
++        assert!(!queue.add(4, |id| id == 1));
++    }
++
++    #[test]
++    fn new_operation_goes_behind_waiting_ones() {
++        let mut queue = OperationQueue::default();
++        queue.add(1, running);
++        queue.add(2, running);
++        assert!(queue.add(3, |_| true));
++        queue.ended(1);
++        assert_eq!(queue.next(running), Some(2));
++    }
++
++    #[test]
++    fn moves_wait_only_between_mounts() {
++        let mounts = mount_points(
++            "1 0 8:1 / / rw - ext4 /dev/a rw\n\
++             2 1 8:2 / /mnt/usb\\040disk rw - ext4 /dev/b rw\n\
++             3 1 0:9 / /mnt/share rw - cifs //server/share rw\n",
++        );
++        let crosses =
++            |from: &str, to: &str| crosses_mounts(&mounts, &[PathBuf::from(from)], Path::new(to));
++        assert!(!crosses("/data/a", "/data/b"));
++        assert!(!crosses("/mnt/share/a", "/mnt/share/b"));
++        assert!(crosses("/mnt/usb disk/a", "/mnt/share"));
++        assert!(crosses("/data/a", "/mnt/usb disk"));
++        assert!(!crosses("/mnt/shared/a", "/data"));
++    }
++
++    #[test]
++    fn only_long_operations_are_queued() {
++        assert!(is_queued(&Operation::Copy {
++            paths: vec![PathBuf::from("/a")],
++            to: PathBuf::from("/b"),
++        }));
++        assert!(!is_queued(&Operation::Rename {
++            from: PathBuf::from("/a"),
++            to: PathBuf::from("/b"),
++        }));
++    }
++}

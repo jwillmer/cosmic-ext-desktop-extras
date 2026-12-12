@@ -1,0 +1,2643 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Sat, 12 Dec 2026 16:55:21 +0100
+Subject: [PATCH 04/11] Continue interrupted transfers, check copies and manage
+ the queue
+
+Copies and moves keep a journal and continue after a crash or reboot with the files that are
+missing. An option reads every copy back and compares checksums. The edit history shows size, speed
+and time left, and lets the user reorder, retry and continue transfers. All windows share one queue.
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 29b6672..7fefef5 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,6 +12,7 @@ jiff = "0.2"
+ jiff-icu = "0.2"
+ icu = { version = "2.2.0", features = ["compiled_data"] }
+ cctk = { git = "https://github.com/pop-os/cosmic-protocols", package = "cosmic-client-toolkit", rev = "c0cff4d", optional = true }
++crc32fast = "1.5"
+ cosmic-mime-apps = { git = "https://github.com/pop-os/cosmic-mime-apps.git", optional = true }
+ dirs = "6.0.0"
+ gio = { version = "0.21", optional = true }
+@@ -29,6 +30,7 @@ paste = "1.0"
+ regex = "1"
+ rustc-hash = "2.1"
+ serde = { version = "1", features = ["serde_derive"] }
++serde_json = "1"
+ shlex = { version = "1.3" }
+ tempfile = "3"
+ tikv-jemallocator = { version = "0.6", optional = true }
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index 9c2c48d..3f454c1 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -214,6 +214,28 @@ progress-cancelled = { $percent } %, abgeschlossen
+ progress-paused = { $percent } %, pausiert
+ progress-waiting = wartet
+ start-now = Jetzt starten
++transfer-folder-missing = Der Ordner „{ $path }“ ist nicht erreichbar. Laufwerk oder Netzwerkfreigabe verbinden und erneut versuchen.
++transfer-source-missing = „{ $path }“ ist nicht erreichbar. Laufwerk oder Netzwerkfreigabe verbinden und erneut versuchen.
++verify-failed = Die Kopie „{ $name }“ weicht vom Original ab. Die Kopie wurde entfernt, das Original bleibt erhalten.
++transfer-size = { $done } von { $total }
++transfer-speed = { $speed }/s
++transfer-left = noch { $time }
++transfer-checking = { $name } wird geprüft
++transfers-waiting = { $count } wartend
++one-at-a-time = Nur eine Übertragung gleichzeitig
++verify-transfers = Kopien prüfen (CRC)
++interrupted = Unterbrochen
++history-earlier = Früher
++interrupted-title = Unterbrochene Übertragungen fortsetzen?
++interrupted-body = Bereits vollständige Dateien werden nicht erneut kopiert.
++continue-transfer = Fortsetzen
++later = Später
++retry = Erneut versuchen
++remove-from-list = Aus der Liste entfernen
++clear-history = Verlauf löschen
++move-up = Nach oben
++move-down = Nach unten
++run-next = Als Nächstes
+ failed = Fehlgeschlagen
+ complete = Abgeschlossen
+ compressing =
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 3b34de3..6a48965 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -213,6 +213,28 @@ progress-failed = {$percent}%, failed
+ progress-paused = {$percent}%, paused
+ progress-waiting = waiting
+ start-now = Start now
++transfer-folder-missing = The folder "{$path}" is not available. Connect the drive or network share and try again.
++transfer-source-missing = "{$path}" is not available. Connect the drive or network share and try again.
++verify-failed = The copy "{$name}" differs from the original. The copy was removed, the original was kept.
++transfer-size = {$done} of {$total}
++transfer-speed = {$speed}/s
++transfer-left = {$time} left
++transfer-checking = Checking {$name}
++transfers-waiting = {$count} waiting
++one-at-a-time = One transfer at a time
++verify-transfers = Check copies (CRC)
++interrupted = Interrupted
++history-earlier = Earlier
++interrupted-title = Continue interrupted transfers?
++interrupted-body = Files that are already complete are not copied again.
++continue-transfer = Continue
++later = Later
++retry = Retry
++remove-from-list = Remove from list
++clear-history = Clear history
++move-up = Move up
++move-down = Move down
++run-next = Run next
+ failed = Failed
+ complete = Complete
+ compressing = Compressing {$items} {$items ->
+diff --git a/src/app.rs b/src/app.rs
+index 9fd8e46..6ad257b 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -73,9 +73,10 @@ use crate::mime_app::{self, MimeApp, MimeAppCache, MimeAppMatch};
+ use crate::mounter::{
+     MOUNTERS, MounterAuth, MounterItem, MounterItems, MounterKey, MounterMessage,
+ };
++use crate::operation::transfer::{self, RecordState, SavedTransfer, Transfer, format_left};
+ use crate::operation::{
+     Controller, ControllerState, Operation, OperationError, OperationErrorType, OperationQueue,
+-    OperationSelection, ReplaceResult, copy_unique_path, is_queued,
++    OperationSelection, QueueMove, ReplaceResult, copy_unique_path, is_queued,
+ };
+ use crate::spawn_detached::spawn_detached;
+ use crate::tab::{self, HOVER_DURATION, HeadingOptions, SORT_OPTION_FALLBACK, Tab};
+@@ -419,6 +420,14 @@ pub enum Message {
+     PendingResults(Vec<(u64, OperationSelection)>, Vec<(u64, OperationError)>),
+     PendingPause(u64, bool),
+     PendingPauseAll(bool),
++    QueueMove(u64, QueueMove),
++    QueueTick,
++    ParallelTransfers(bool),
++    VerifyTransfers(bool),
++    OperationRetry(u64),
++    TransferResume(String),
++    TransferDiscard(String),
++    TransferHistoryClear,
+     PermanentlyDelete(Option<Entity>),
+     Preview(Option<Entity>),
+     ReloadMimeAppCache,
+@@ -531,6 +540,7 @@ pub enum DialogPage {
+     },
+     EmptyTrash,
+     FailedOperation(u64),
++    InterruptedTransfers(Vec<String>),
+     FailedOperations(Vec<u64>),
+     ExtractPassword {
+         id: u64,
+@@ -745,6 +755,8 @@ pub struct App {
+     pending_operation_id: u64,
+     pending_operations: BTreeMap<u64, (Operation, Controller)>,
+     operation_queue: OperationQueue,
++    /// Transfers of earlier runs: interrupted, failed and complete ones
++    saved_transfers: Vec<SavedTransfer>,
+     progress_operations: BTreeSet<u64>,
+     complete_operations: BTreeMap<u64, Operation>,
+     failed_operations: BTreeMap<u64, (Operation, Controller, String)>,
+@@ -1252,12 +1264,93 @@ impl App {
+     }
+ 
+     fn operation(&mut self, operation: Operation) -> Task<Message> {
++        let queued = is_queued(&operation);
++        let transfer = queued
++            .then(transfer::default_dir)
++            .flatten()
++            .and_then(|dir| {
++                Transfer::create(&dir, &operation, self.config.verify_transfers)
++                    .inspect_err(|err| log::warn!("failed to save transfer: {err}"))
++                    .ok()
++                    .flatten()
++            });
++        let verify = self.config.verify_transfers;
++        self.start_operation(operation, queued, transfer, verify)
++    }
++
++    /// Continues a transfer that failed or was interrupted.
++    fn resume_transfer(&mut self, id: &str) -> Task<Message> {
++        self.saved_transfers.retain(|saved| saved.id != id);
++        let Some(dir) = transfer::default_dir() else {
++            return Task::none();
++        };
++        match Transfer::resume(&dir, id) {
++            Ok((operation, transfer)) => {
++                let verify = transfer.verify;
++                self.start_operation(operation, true, Some(transfer), verify)
++            }
++            Err(err) => {
++                log::warn!("failed to continue transfer {id}: {err}");
++                Task::none()
++            }
++        }
++    }
++
++    /// Runs a failed operation again. A copy or move continues where it stopped.
++    fn retry_operation(&mut self, id: u64) -> Task<Message> {
++        let Some((operation, controller, _)) = self.failed_operations.remove(&id) else {
++            return Task::none();
++        };
++        let transfer = controller.transfer().map(|transfer| transfer.id());
++        // Gives up the lock on the journal
++        drop(controller);
++        match transfer {
++            Some(transfer) => self.resume_transfer(&transfer),
++            None => self.operation(operation),
++        }
++    }
++
++    /// Reads the transfers of earlier runs and asks whether to continue interrupted ones.
++    fn load_transfers(&mut self) -> Task<Message> {
++        let Some(dir) = transfer::default_dir() else {
++            return Task::none();
++        };
++        self.saved_transfers = transfer::scan(&dir);
++        let interrupted: Vec<String> = self
++            .saved_transfers
++            .iter()
++            .rev()
++            .filter(|saved| saved.state == RecordState::Open && !saved.asked)
++            .map(|saved| saved.id.clone())
++            .collect();
++        if interrupted.is_empty() {
++            return Task::none();
++        }
++        for id in &interrupted {
++            // Asked once; after that they stay in the edit history.
++            transfer::set_asked(&dir, id);
++        }
++        self.dialog_pages
++            .push_back(DialogPage::InterruptedTransfers(interrupted))
++    }
++
++    fn start_operation(
++        &mut self,
++        operation: Operation,
++        queued: bool,
++        transfer: Option<Arc<Transfer>>,
++        verify: bool,
++    ) -> Task<Message> {
+         let id = self.pending_operation_id;
+         let controller = Controller::default();
++        controller.set_verify(verify);
++        if let Some(transfer) = transfer {
++            controller.set_transfer(transfer);
++        }
+         let compio_tx = self.compio_tx.clone();
+ 
+         self.pending_operation_id += 1;
+-        if is_queued(&operation)
++        if queued
+             && self
+                 .operation_queue
+                 .add(id, is_paused(&self.pending_operations))
+@@ -1301,7 +1394,7 @@ impl App {
+         .map(cosmic::Action::App)
+     }
+ 
+-    /// Starts the next waiting operation when none is running.
++    /// Starts the next waiting operation when none is running, or all when they may run at once.
+     fn start_next_operation(&mut self) {
+         while let Some(id) = self
+             .operation_queue
+@@ -1309,9 +1402,9 @@ impl App {
+         {
+             if let Some((_, controller)) = self.pending_operations.get(&id) {
+                 controller.unpause();
+-                return;
++            } else {
++                self.operation_queue.ended(id);
+             }
+-            self.operation_queue.ended(id);
+         }
+     }
+ 
+@@ -1356,7 +1449,10 @@ impl App {
+             op_sel.ignored.extend(op_sel_pending.ignored);
+             op_sel.selected.extend(op_sel_pending.selected);
+             self.operation_queue.ended(id);
+-            if let Some((op, _)) = self.pending_operations.remove(&id) {
++            if let Some((op, controller)) = self.pending_operations.remove(&id) {
++                if let Some(transfer) = controller.transfer() {
++                    transfer.set_state(RecordState::Done);
++                }
+                 // Show toast for some operations
+                 if let Some(description) = op.toast() {
+                     if let Operation::Delete { ref paths } = op {
+@@ -1428,6 +1524,13 @@ impl App {
+         for (id, err) in errors.into_iter() {
+             self.operation_queue.ended(id);
+             if let Some((op, controller)) = self.pending_operations.remove(&id) {
++                if let Some(transfer) = controller.transfer() {
++                    transfer.set_state(if controller.is_cancelled() {
++                        RecordState::Cancelled
++                    } else {
++                        RecordState::Failed
++                    });
++                }
+                 // Only show dialog if not cancelled
+                 if !controller.is_cancelled() {
+                     match err.kind {
+@@ -2041,81 +2144,205 @@ impl App {
+     }
+ 
+     fn edit_history(&self) -> Element<'_, Message> {
+-        let cosmic_theme::Spacing { space_m, .. } = theme::spacing();
++        let cosmic_theme::Spacing {
++            space_m, space_xxs, ..
++        } = theme::spacing();
+ 
+-        let mut children = Vec::new();
++        let button = |icon_name: &'static str, label: String, message: Message| {
++            widget::tooltip(
++                widget::button::icon(icon::from_name(icon_name))
++                    .on_press(message)
++                    .padding(8),
++                widget::text::body(label),
++                widget::tooltip::Position::Top,
++            )
++        };
++
++        let mut children = vec![
++            widget::settings::section()
++                .add(
++                    widget::settings::item::builder(fl!("one-at-a-time"))
++                        .toggler(!self.config.parallel_transfers, |one| {
++                            Message::ParallelTransfers(!one)
++                        }),
++                )
++                .add(
++                    widget::settings::item::builder(fl!("verify-transfers"))
++                        .toggler(self.config.verify_transfers, Message::VerifyTransfers),
++                )
++                .into(),
++        ];
+ 
+         //TODO: get height from theme?
+         let progress_bar_height = Length::Fixed(4.0);
+ 
+         if !self.pending_operations.is_empty() {
+             let mut section = widget::settings::section().title(fl!("pending"));
+-            for (id, (op, controller)) in self.pending_operations.iter().rev() {
+-                let progress = controller.progress();
+-                let waiting = self.operation_queue.is_waiting(*id);
+-                let state = if waiting {
+-                    ControllerState::Waiting
+-                } else {
+-                    controller.state()
++            // Running ones first, then the waiting ones in the order they will run
++            let waiting = self.operation_queue.waiting();
++            let order = self
++                .pending_operations
++                .keys()
++                .filter(|id| !waiting.contains(id))
++                .chain(waiting);
++            for id in order {
++                let Some((op, controller)) = self.pending_operations.get(id) else {
++                    continue;
+                 };
+-                section = section.add(widget::column::with_children([
++                let progress = controller.progress();
++                let cancel = button(
++                    "window-close-symbolic",
++                    fl!("cancel"),
++                    Message::PendingCancel(*id),
++                );
++                if self.operation_queue.is_waiting(*id) {
++                    section = section.add(widget::column::with_children([
++                        widget::text::body(op.pending_text(progress, ControllerState::Waiting))
++                            .into(),
++                        widget::row::with_children([
++                            button(
++                                "media-playback-start-symbolic",
++                                fl!("start-now"),
++                                Message::PendingPause(*id, false),
++                            )
++                            .into(),
++                            button(
++                                "go-top-symbolic",
++                                fl!("run-next"),
++                                Message::QueueMove(*id, QueueMove::First),
++                            )
++                            .into(),
++                            button(
++                                "go-up-symbolic",
++                                fl!("move-up"),
++                                Message::QueueMove(*id, QueueMove::Up),
++                            )
++                            .into(),
++                            button(
++                                "go-down-symbolic",
++                                fl!("move-down"),
++                                Message::QueueMove(*id, QueueMove::Down),
++                            )
++                            .into(),
++                            widget::space::horizontal().into(),
++                            cancel.into(),
++                        ])
++                        .into(),
++                    ]));
++                    continue;
++                }
++                let mut column = vec![
+                     widget::row::with_children([
+                         widget::determinate_linear(progress)
+                             .width(Length::Fill)
+                             .girth(progress_bar_height)
+                             .into(),
+                         if controller.is_paused() {
+-                            widget::tooltip(
+-                                widget::button::icon(icon::from_name(
+-                                    "media-playback-start-symbolic",
+-                                ))
+-                                .on_press(Message::PendingPause(*id, false))
+-                                .padding(8),
+-                                widget::text::body(if waiting {
+-                                    fl!("start-now")
+-                                } else {
+-                                    fl!("resume")
+-                                }),
+-                                widget::tooltip::Position::Top,
++                            button(
++                                "media-playback-start-symbolic",
++                                fl!("resume"),
++                                Message::PendingPause(*id, false),
+                             )
+-                            .into()
+                         } else {
+-                            widget::tooltip(
+-                                widget::button::icon(icon::from_name(
+-                                    "media-playback-pause-symbolic",
+-                                ))
+-                                .on_press(Message::PendingPause(*id, true))
+-                                .padding(8),
+-                                widget::text::body(fl!("pause")),
+-                                widget::tooltip::Position::Top,
++                            button(
++                                "media-playback-pause-symbolic",
++                                fl!("pause"),
++                                Message::PendingPause(*id, true),
+                             )
+-                            .into()
+-                        },
+-                        widget::tooltip(
+-                            widget::button::icon(icon::from_name("window-close-symbolic"))
+-                                .on_press(Message::PendingCancel(*id))
+-                                .padding(8),
+-                            widget::text::body(fl!("cancel")),
+-                            widget::tooltip::Position::Top,
+-                        )
++                        }
+                         .into(),
++                        cancel.into(),
+                     ])
+                     .align_y(Alignment::Center)
+                     .into(),
+-                    widget::text::body(op.pending_text(progress, state)).into(),
+-                ]));
++                    widget::text::body(op.pending_text(progress, controller.state())).into(),
++                ];
++                if let Some(view) = controller.meter(|meter| meter.view()) {
++                    if let Some(name) = view.file {
++                        let text = if view.checking {
++                            fl!("transfer-checking", name = name)
++                        } else {
++                            name
++                        };
++                        column.push(widget::text::caption(text).into());
++                    }
++                    let mut parts = vec![fl!(
++                        "transfer-size",
++                        done = crate::format_size(view.done),
++                        total = crate::format_size(view.total)
++                    )];
++                    if !controller.is_paused() {
++                        parts.extend(
++                            view.per_second.map(|speed| {
++                                fl!("transfer-speed", speed = crate::format_size(speed))
++                            }),
++                        );
++                        parts.extend(
++                            view.left
++                                .map(|left| fl!("transfer-left", time = format_left(left))),
++                        );
++                    }
++                    column.push(widget::text::caption(parts.join(" · ")).into());
++                }
++                section = section.add(widget::column::with_children(column).spacing(space_xxs));
++            }
++            children.push(section.into());
++        }
++
++        let mut interrupted = self
++            .saved_transfers
++            .iter()
++            .filter(|saved| saved.state != RecordState::Done)
++            .peekable();
++        if interrupted.peek().is_some() {
++            let mut section = widget::settings::section().title(fl!("interrupted"));
++            for saved in interrupted {
++                section = section.add(
++                    widget::row::with_children([
++                        widget::text::body(saved.operation.summary())
++                            .width(Length::Fill)
++                            .into(),
++                        button(
++                            "media-playback-start-symbolic",
++                            fl!("continue-transfer"),
++                            Message::TransferResume(saved.id.clone()),
++                        )
++                        .into(),
++                        button(
++                            "window-close-symbolic",
++                            fl!("remove-from-list"),
++                            Message::TransferDiscard(saved.id.clone()),
++                        )
++                        .into(),
++                    ])
++                    .align_y(Alignment::Center),
++                );
+             }
+             children.push(section.into());
+         }
+ 
+         if !self.failed_operations.is_empty() {
+             let mut section = widget::settings::section().title(fl!("failed"));
+-            for (op, controller, error) in self.failed_operations.values().rev() {
++            for (id, (op, controller, error)) in self.failed_operations.iter().rev() {
+                 let progress = controller.progress();
+-                section = section.add(widget::column::with_children([
+-                    widget::text::body(op.pending_text(progress, controller.state())).into(),
+-                    widget::text::body(error).into(),
+-                ]));
++                section = section.add(
++                    widget::row::with_children([
++                        widget::column::with_children([
++                            widget::text::body(op.pending_text(progress, controller.state()))
++                                .into(),
++                            widget::text::body(error).into(),
++                        ])
++                        .width(Length::Fill)
++                        .into(),
++                        button(
++                            "view-refresh-symbolic",
++                            fl!("retry"),
++                            Message::OperationRetry(*id),
++                        )
++                        .into(),
++                    ])
++                    .align_y(Alignment::Center),
++                );
+             }
+             children.push(section.into());
+         }
+@@ -2128,7 +2355,25 @@ impl App {
+             children.push(section.into());
+         }
+ 
+-        if children.is_empty() {
++        let mut earlier = self
++            .saved_transfers
++            .iter()
++            .filter(|saved| saved.state == RecordState::Done)
++            .peekable();
++        if earlier.peek().is_some() {
++            let mut section = widget::settings::section().title(fl!("history-earlier"));
++            for saved in earlier {
++                section = section.add(widget::text::body(saved.operation.completed_text()));
++            }
++            children.push(section.into());
++            children.push(
++                widget::button::standard(fl!("clear-history"))
++                    .on_press(Message::TransferHistoryClear)
++                    .into(),
++            );
++        }
++
++        if children.len() == 1 {
+             children.push(widget::text::body(fl!("no-history")).into());
+         }
+ 
+@@ -2456,7 +2701,10 @@ impl Application for App {
+             overlap: FxHashMap::default(),
+             pending_operation_id: 0,
+             pending_operations: BTreeMap::new(),
+-            operation_queue: OperationQueue::default(),
++            operation_queue: OperationQueue::new(
++                dirs::runtime_dir().map(|dir| dir.join("cosmic-files-tabs/queue.lock")),
++            ),
++            saved_transfers: Vec::new(),
+             progress_operations: BTreeSet::new(),
+             complete_operations: BTreeMap::new(),
+             failed_operations: BTreeMap::new(),
+@@ -2485,6 +2733,11 @@ impl Application for App {
+         };
+ 
+         let mut commands = vec![app.update_config(), app.update(Message::CheckClipboard)];
++        app.operation_queue
++            .set_parallel(app.config.parallel_transfers);
++        if matches!(app.mode, Mode::App) {
++            commands.push(app.load_transfers());
++        }
+ 
+         for location in flags.locations {
+             if let Some(path) = location.path_opt()
+@@ -2954,6 +3207,9 @@ impl Application for App {
+                     let military_time = self.config.tab.military_time;
+                     self.config = config;
+                     self.config.show_details = show_details;
++                    self.operation_queue
++                        .set_parallel(self.config.parallel_transfers);
++                    self.start_next_operation();
+                     self.config.tab.military_time = military_time;
+                     return self.update_config();
+                 }
+@@ -3161,10 +3417,17 @@ impl Application for App {
+                             tasks.push(self.operation(Operation::EmptyTrash));
+                         }
+                         DialogPage::FailedOperation(id) => {
+-                            log::warn!("TODO: retry operation {id}");
++                            tasks.push(self.retry_operation(id));
++                        }
++                        DialogPage::FailedOperations(ids) => {
++                            for id in ids {
++                                tasks.push(self.retry_operation(id));
++                            }
+                         }
+-                        DialogPage::FailedOperations(_ids) => {
+-                            log::warn!("TODO: retry operations");
++                        DialogPage::InterruptedTransfers(ids) => {
++                            for id in ids {
++                                tasks.push(self.resume_transfer(&id));
++                            }
+                         }
+                         DialogPage::ExtractPassword { id, password } => {
+                             let (operation, _, _err) = self.failed_operations.get(&id).unwrap();
+@@ -4186,6 +4449,45 @@ impl Application for App {
+                     }
+                 }
+             }
++            Message::QueueMove(id, to) => self.operation_queue.reorder(id, to),
++            Message::QueueTick => self.start_next_operation(),
++            Message::ParallelTransfers(parallel) => {
++                config_set!(parallel_transfers, parallel);
++                self.operation_queue.set_parallel(parallel);
++                self.start_next_operation();
++            }
++            Message::VerifyTransfers(verify) => {
++                config_set!(verify_transfers, verify);
++            }
++            Message::OperationRetry(id) => return self.retry_operation(id),
++            Message::TransferResume(id) => return self.resume_transfer(&id),
++            Message::TransferDiscard(id) => {
++                self.saved_transfers.retain(|saved| saved.id != id);
++                if let Some(dir) = transfer::default_dir() {
++                    // The target may be on a network share that does not answer.
++                    return Task::future(async move {
++                        _ = tokio::task::spawn_blocking(move || {
++                            if let Err(err) = transfer::discard(&dir, &id) {
++                                log::warn!("failed to discard transfer {id}: {err}");
++                            }
++                        })
++                        .await;
++                        cosmic::action::none()
++                    });
++                }
++            }
++            Message::TransferHistoryClear => {
++                self.complete_operations.clear();
++                if let Some(dir) = transfer::default_dir() {
++                    for saved in transfer::scan(&dir) {
++                        if saved.state == RecordState::Done {
++                            transfer::forget(&dir, &saved.id);
++                        }
++                    }
++                }
++                self.saved_transfers
++                    .retain(|saved| saved.state != RecordState::Done);
++            }
+             Message::PendingPauseAll(pause) => {
+                 for (id, (_, controller)) in &self.pending_operations {
+                     if pause {
+@@ -5656,11 +5958,36 @@ impl Application for App {
+                     .title("Failed operation")
+                     .body(format!("{operation:#?}\n{err}"))
+                     .icon(icon::from_name("dialog-error").size(64))
+-                    //TODO: retry action
+                     .primary_action(
++                        widget::button::suggested(fl!("retry")).on_press(Message::DialogComplete),
++                    )
++                    .secondary_action(
+                         widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
+                     )
+             }
++            DialogPage::InterruptedTransfers(ids) => {
++                let names: Vec<String> = self
++                    .saved_transfers
++                    .iter()
++                    .filter(|saved| ids.contains(&saved.id))
++                    .map(|saved| saved.operation.summary())
++                    .collect();
++                widget::dialog()
++                    .title(fl!("interrupted-title"))
++                    .body(format!(
++                        "{}\n\n{}",
++                        names.join("\n"),
++                        fl!("interrupted-body")
++                    ))
++                    .icon(icon::from_name("dialog-question").size(64))
++                    .primary_action(
++                        widget::button::suggested(fl!("continue-transfer"))
++                            .on_press(Message::DialogComplete),
++                    )
++                    .secondary_action(
++                        widget::button::standard(fl!("later")).on_press(Message::DialogCancel),
++                    )
++            }
+             DialogPage::FailedOperations(ids) => {
+                 let errors: Vec<String> = ids
+                     .iter()
+@@ -5675,8 +6002,10 @@ impl Application for App {
+                     .title("Failed operations")
+                     .body(errors.join("\n\n"))
+                     .icon(icon::from_name("dialog-error").size(64))
+-                    //TODO: retry action
+                     .primary_action(
++                        widget::button::suggested(fl!("retry")).on_press(Message::DialogComplete),
++                    )
++                    .secondary_action(
+                         widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
+                     )
+             }
+@@ -6351,13 +6680,13 @@ impl Application for App {
+         let mut total_progress = 0.0;
+         let mut count = 0;
+         let mut all_paused = true;
+-        for (op, controller) in self.pending_operations.values() {
++        for (id, (op, controller)) in &self.pending_operations {
+             if !controller.is_paused() {
+                 all_paused = false;
+             }
+             if op.show_progress_notification() {
+                 let progress = controller.progress();
+-                if title.is_empty() {
++                if title.is_empty() && !self.operation_queue.is_waiting(*id) {
+                     title = op.pending_text(progress, controller.state());
+                 }
+                 total_progress += progress;
+@@ -6374,7 +6703,11 @@ impl Application for App {
+         }
+         let finished = count - running;
+         total_progress /= count as f32;
+-        if running >= 1 && (running > 1 || finished > 0) {
++        let waiting = self.operation_queue.waiting().len();
++        if waiting > 0 && running == waiting + 1 {
++            // Only one is running: its own text says more than a count
++            title = format!("{title} · {}", fl!("transfers-waiting", count = waiting));
++        } else if running >= 1 && (running > 1 || finished > 0) {
+             if finished > 0 {
+                 title = fl!(
+                     "operations-running-finished",
+@@ -6930,6 +7263,13 @@ impl Application for App {
+                 })
+         }));
+ 
++        if !self.operation_queue.waiting().is_empty() {
++            // Another window may have the turn
++            subscriptions.push(
++                cosmic::iced::time::every(Duration::from_secs(1)).map(|_| Message::QueueTick),
++            );
++        }
++
+         if !self.pending_operations.is_empty() {
+             //TODO: inhibit suspend/shutdown?
+ 
+diff --git a/src/config.rs b/src/config.rs
+index 0f6ecba..45ec2bc 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -211,6 +211,10 @@ pub struct Config {
+     pub show_recents: bool,
+     pub tab: TabConfig,
+     pub type_to_search: TypeToSearch,
++    /// Run all copies and moves at once instead of one after the other
++    pub parallel_transfers: bool,
++    /// Read copied files back and compare their checksums
++    pub verify_transfers: bool,
+ }
+ 
+ impl Config {
+@@ -275,6 +279,8 @@ impl Default for Config {
+             show_recents: true,
+             tab: TabConfig::default(),
+             type_to_search: TypeToSearch::Recursive,
++            parallel_transfers: false,
++            verify_transfers: false,
+         }
+     }
+ }
+diff --git a/src/operation/controller.rs b/src/operation/controller.rs
+index 053d638..9a6f08b 100644
+--- a/src/operation/controller.rs
++++ b/src/operation/controller.rs
+@@ -1,9 +1,11 @@
+ use atomic_float::AtomicF32;
+ use num_enum::{IntoPrimitive, TryFromPrimitive};
+-use std::sync::Arc;
+-use std::sync::atomic::{self, AtomicU16};
++use std::sync::atomic::{self, AtomicBool, AtomicU16};
++use std::sync::{Arc, Mutex, OnceLock};
+ use tokio::sync::Notify;
+ 
++use super::transfer::{Meter, Transfer};
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, IntoPrimitive, TryFromPrimitive)]
+ #[repr(u16)]
+ pub enum ControllerState {
+@@ -20,6 +22,9 @@ struct ControllerInner {
+     state: AtomicU16,
+     progress: AtomicF32,
+     notify: Notify,
++    meter: Mutex<Meter>,
++    transfer: OnceLock<Arc<Transfer>>,
++    verify: AtomicBool,
+ }
+ 
+ #[derive(Debug)]
+@@ -36,6 +41,9 @@ impl Default for Controller {
+                 state: AtomicU16::new(ControllerState::Running.into()),
+                 progress: AtomicF32::new(0.0),
+                 notify: Notify::new(),
++                meter: Mutex::default(),
++                transfer: OnceLock::new(),
++                verify: AtomicBool::new(false),
+             }),
+         }
+     }
+@@ -57,6 +65,29 @@ impl Controller {
+         }
+     }
+ 
++    /// Sizes, speed and time left of a copy or move.
++    pub fn meter<T>(&self, f: impl FnOnce(&mut Meter) -> T) -> T {
++        f(&mut self.inner.meter.lock().unwrap())
++    }
++
++    /// The journal, for copies and moves that can be continued after a reboot.
++    pub fn transfer(&self) -> Option<&Arc<Transfer>> {
++        self.inner.transfer.get()
++    }
++
++    /// Whether every copied file is read back and compared with its original.
++    pub fn verify(&self) -> bool {
++        self.inner.verify.load(atomic::Ordering::Relaxed)
++    }
++
++    pub fn set_verify(&self, verify: bool) {
++        self.inner.verify.store(verify, atomic::Ordering::Relaxed);
++    }
++
++    pub fn set_transfer(&self, transfer: Arc<Transfer>) {
++        _ = self.inner.transfer.set(transfer);
++    }
++
+     pub fn progress(&self) -> f32 {
+         self.inner.progress.load(atomic::Ordering::Relaxed)
+     }
+diff --git a/src/operation/mod.rs b/src/operation/mod.rs
+index cf5358e..640e888 100644
+--- a/src/operation/mod.rs
++++ b/src/operation/mod.rs
+@@ -6,6 +6,7 @@ use std::fs;
+ use std::io::{self, Read, Write};
+ use std::path::{Path, PathBuf};
+ use std::sync::Arc;
++use std::time::Instant;
+ use tokio::sync::{Mutex as TokioMutex, mpsc};
+ use walkdir::WalkDir;
+ use zip::AesMode::Aes256;
+@@ -23,9 +24,11 @@ pub mod controller;
+ pub use notifiers::*;
+ mod notifiers;
+ 
+-pub use self::queue::{OperationQueue, is_queued};
++pub use self::queue::{OperationQueue, QueueMove, is_queued};
+ pub mod queue;
+ 
++pub mod transfer;
++
+ pub use self::reader::OpReader;
+ pub mod reader;
+ 
+@@ -114,6 +117,16 @@ async fn copy_or_move(
+             to.display()
+         );
+ 
++        // A continued transfer keeps the targets of its first run.
++        let earlier_pairs = controller.transfer().and_then(|transfer| transfer.pairs());
++        if earlier_pairs.is_some() && !to.is_dir() {
++            // Most likely a drive or network share that is not connected
++            return Err(OperationError::from_err(
++                fl!("transfer-folder-missing", path = to.display().to_string()),
++                &controller,
++            ));
++        }
++
+         // Handle duplicate file names by renaming paths
+         let from_to_pairs_iter = paths
+             .into_iter()
+@@ -135,50 +148,66 @@ async fn copy_or_move(
+                 }
+             });
+ 
++        let is_continued = earlier_pairs.is_some();
++        let from_to_pairs = earlier_pairs.unwrap_or_else(|| from_to_pairs_iter.collect());
++        if !is_continued && let Some(transfer) = controller.transfer() {
++            transfer.set_pairs(&from_to_pairs);
++        }
++
+         // Attempt quick and simple renames
+         //TODO: allow rename to be used for directories in recursive context?
+ 
+-        let from_to_pairs: Vec<(PathBuf, PathBuf)> = if matches!(method, Method::Move { .. }) {
+-            from_to_pairs_iter
+-                .map(|(from, to)| async move {
+-                    //TODO: show replace dialog here?
+-                    if to.exists() {
+-                        return Some((from, to));
+-                    }
++        let from_to_pairs: Vec<(PathBuf, PathBuf)> =
++            if matches!(method, Method::Move { .. }) && !is_continued {
++                from_to_pairs
++                    .into_iter()
++                    .map(|(from, to)| async move {
++                        //TODO: show replace dialog here?
++                        if to.exists() {
++                            return Some((from, to));
++                        }
+ 
+-                    match compio::fs::rename(&from, &to).await {
+-                        Ok(()) => {
+-                            log::info!("renamed {} to {}", from.display(), to.display());
+-                            None
++                        match compio::fs::rename(&from, &to).await {
++                            Ok(()) => {
++                                log::info!("renamed {} to {}", from.display(), to.display());
++                                None
++                            }
++                            Err(err) => {
++                                log::info!(
++                                    "failed to rename {} to {}, fallback to recursive move: {}",
++                                    from.display(),
++                                    to.display(),
++                                    err
++                                );
++                                Some((from, to))
++                            }
+                         }
+-                        Err(err) => {
+-                            log::info!(
+-                                "failed to rename {} to {}, fallback to recursive move: {}",
+-                                from.display(),
+-                                to.display(),
+-                                err
+-                            );
+-                            Some((from, to))
++                    })
++                    .collect::<cosmic::iced::futures::stream::FuturesOrdered<_>>()
++                    .fold(Vec::new(), |mut pairs, pair| async move {
++                        if let Some(pair) = pair {
++                            pairs.push(pair);
+                         }
+-                    }
+-                })
+-                .collect::<cosmic::iced::futures::stream::FuturesOrdered<_>>()
+-                .fold(Vec::new(), |mut pairs, pair| async move {
+-                    if let Some(pair) = pair {
+-                        pairs.push(pair);
+-                    }
+-                    pairs
+-                })
+-                .await
+-        } else {
+-            from_to_pairs_iter.collect()
+-        };
++                        pairs
++                    })
++                    .await
++            } else {
++                from_to_pairs
++            };
+ 
+         let mut context = Context::new(controller.clone());
+ 
+         {
+             let controller = controller.clone();
+             context = context.on_progress(move |_op, progress| {
++                let fraction = controller.meter(|meter| {
++                    meter.copied(progress.current_bytes, Instant::now());
++                    meter.fraction()
++                });
++                if let Some(fraction) = fraction {
++                    controller.set_progress(fraction);
++                    return;
++                }
+                 let item_progress = match progress.total_bytes {
+                     Some(total_bytes) => {
+                         if total_bytes == 0 {
+@@ -576,6 +605,22 @@ impl Operation {
+         }
+     }
+ 
++    /// One line without progress: what goes where.
++    pub fn summary(&self) -> String {
++        match self {
++            Self::Copy { paths, to } | Self::Move { paths, to, .. } => {
++                let name = paths.first().map_or("".into(), |path| file_name(path));
++                let more = if paths.len() > 1 {
++                    format!(" (+{})", paths.len() - 1)
++                } else {
++                    String::new()
++                };
++                format!("{name}{more} → {}", to.display())
++            }
++            _ => self.completed_text(),
++        }
++    }
++
+     pub fn completed_text(&self) -> String {
+         match self {
+             Self::Compress { paths, to, .. } => fl!(
+diff --git a/src/operation/queue.rs b/src/operation/queue.rs
+index f2ae286..524fde9 100644
+--- a/src/operation/queue.rs
++++ b/src/operation/queue.rs
+@@ -6,59 +6,117 @@
+ //! hold up the ones behind it once another operation ends.
+ 
+ use std::collections::BTreeSet;
+-use std::fs;
++use std::fs::{self, File};
+ use std::path::{Path, PathBuf};
+ 
+ use super::Operation;
+ 
++/// Where a waiting operation goes in the list.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum QueueMove {
++    First,
++    Up,
++    Down,
++}
++
+ #[derive(Debug, Default)]
+ pub struct OperationQueue {
+     /// Queued operations that were started and have not ended.
+     started: BTreeSet<u64>,
+-    /// Operations that wait for their turn, oldest first.
+-    waiting: BTreeSet<u64>,
++    /// Operations that wait for their turn, next one first.
++    waiting: Vec<u64>,
++    /// Start every operation at once.
++    parallel: bool,
++    slot: Slot,
+ }
+ 
+ impl OperationQueue {
++    /// A queue that takes turns with the other windows through a lock on `slot`.
++    pub fn new(slot: Option<PathBuf>) -> Self {
++        Self {
++            slot: Slot {
++                path: slot,
++                file: None,
++            },
++            ..Self::default()
++        }
++    }
++
++    pub fn set_parallel(&mut self, parallel: bool) {
++        self.parallel = parallel;
++    }
++
+     /// Adds a new operation. Returns whether it has to wait.
+     pub fn add(&mut self, id: u64, is_paused: impl Fn(u64) -> bool) -> bool {
+-        let wait = !self.waiting.is_empty() || self.is_busy(is_paused);
++        let wait = !self.parallel
++            && (!self.waiting.is_empty() || self.is_busy(is_paused) || !self.slot.acquire());
+         if wait {
+-            self.waiting.insert(id);
++            self.waiting.push(id);
+         } else {
+             self.started.insert(id);
+         }
+         wait
+     }
+ 
++    pub fn waiting(&self) -> &[u64] {
++        &self.waiting
++    }
++
+     pub fn is_waiting(&self, id: u64) -> bool {
+         self.waiting.contains(&id)
+     }
+ 
+     /// The user starts an operation without waiting for its turn.
+     pub fn start_now(&mut self, id: u64) {
+-        if self.waiting.remove(&id) {
++        if self.is_waiting(id) {
++            self.cancel(id);
+             self.started.insert(id);
+         }
+     }
+ 
++    /// Changes the order of the waiting operations.
++    pub fn reorder(&mut self, id: u64, to: QueueMove) {
++        let Some(from) = self.waiting.iter().position(|&other| other == id) else {
++            return;
++        };
++        let to = match to {
++            QueueMove::First => 0,
++            QueueMove::Up => from.saturating_sub(1),
++            QueueMove::Down => (from + 1).min(self.waiting.len() - 1),
++        };
++        self.waiting.remove(from);
++        self.waiting.insert(to, id);
++    }
++
+     /// Drops a waiting operation, so a cancelled one is never started.
+     pub fn cancel(&mut self, id: u64) {
+-        self.waiting.remove(&id);
++        self.waiting.retain(|&other| other != id);
+     }
+ 
+     /// Forgets an operation that completed, failed or was cancelled.
+     pub fn ended(&mut self, id: u64) {
+         self.started.remove(&id);
+-        self.waiting.remove(&id);
++        self.cancel(id);
+     }
+ 
+-    /// The operation to start now, if none is running.
++    /// The operation to start now, if none is running in any window.
+     pub fn next(&mut self, is_paused: impl Fn(u64) -> bool) -> Option<u64> {
+-        if self.is_busy(is_paused) {
++        if !self.parallel {
++            if self.is_busy(is_paused) {
++                return None;
++            }
++            if self.waiting.is_empty() {
++                self.slot.release();
++                return None;
++            }
++            if !self.slot.acquire() {
++                return None;
++            }
++        }
++        if self.waiting.is_empty() {
+             return None;
+         }
+-        let id = self.waiting.pop_first()?;
++        let id = self.waiting.remove(0);
+         self.started.insert(id);
+         Some(id)
+     }
+@@ -68,6 +126,56 @@ impl OperationQueue {
+     }
+ }
+ 
++/// The turn shared by all windows, each of which is its own process. The kernel releases the lock
++/// when a process ends, also after a crash.
++#[derive(Debug, Default)]
++struct Slot {
++    path: Option<PathBuf>,
++    file: Option<File>,
++}
++
++impl Slot {
++    /// Whether this process has the turn. Without a usable lock file every window has its own.
++    fn acquire(&mut self) -> bool {
++        let Some(path) = &self.path else {
++            return true;
++        };
++        if self.file.is_some() {
++            return true;
++        }
++        if let Some(parent) = path.parent() {
++            _ = fs::create_dir_all(parent);
++        }
++        let file = match File::options()
++            .write(true)
++            .create(true)
++            .truncate(false)
++            .open(path)
++        {
++            Ok(file) => file,
++            Err(err) => {
++                log::warn!("failed to open {}: {err}", path.display());
++                return true;
++            }
++        };
++        match file.try_lock() {
++            Ok(()) => {
++                self.file = Some(file);
++                true
++            }
++            Err(fs::TryLockError::WouldBlock) => false,
++            Err(fs::TryLockError::Error(err)) => {
++                log::warn!("failed to lock {}: {err}", path.display());
++                true
++            }
++        }
++    }
++
++    fn release(&mut self) {
++        self.file = None;
++    }
++}
++
+ /// Whether an operation takes its turn in the queue. Quick ones (rename, trash, a move inside one
+ /// file system) always start at once.
+ pub fn is_queued(operation: &Operation) -> bool {
+@@ -186,6 +294,51 @@ mod tests {
+         assert_eq!(queue.next(running), Some(2));
+     }
+ 
++    #[test]
++    fn order_can_be_changed() {
++        let mut queue = OperationQueue::default();
++        for id in 1..=5 {
++            queue.add(id, running);
++        }
++        queue.reorder(4, QueueMove::Up);
++        assert_eq!(queue.waiting(), [2, 4, 3, 5]);
++        queue.reorder(5, QueueMove::First);
++        queue.reorder(5, QueueMove::Up);
++        assert_eq!(queue.waiting(), [5, 2, 4, 3]);
++        queue.reorder(5, QueueMove::Down);
++        queue.reorder(3, QueueMove::Down);
++        queue.reorder(1, QueueMove::First);
++        assert_eq!(queue.waiting(), [2, 5, 4, 3]);
++    }
++
++    #[test]
++    fn parallel_starts_everything() {
++        let mut queue = OperationQueue::default();
++        queue.add(1, running);
++        assert!(queue.add(2, running));
++        queue.set_parallel(true);
++        assert_eq!(queue.next(running), Some(2));
++        assert_eq!(queue.next(running), None);
++        assert!(!queue.add(3, running));
++    }
++
++    #[test]
++    fn windows_take_turns() {
++        let dir = tempfile::tempdir().unwrap();
++        let slot = Some(dir.path().join("sub/queue.lock"));
++        let (mut a, mut b) = (OperationQueue::new(slot.clone()), OperationQueue::new(slot));
++        assert!(!a.add(1, running));
++        assert!(b.add(1, running));
++        assert_eq!(b.next(running), None);
++        a.ended(1);
++        assert_eq!(a.next(running), None);
++        assert_eq!(b.next(running), Some(1));
++        assert!(a.add(2, running));
++        // A window that closes or crashes gives up its turn
++        drop(b);
++        assert_eq!(a.next(running), Some(2));
++    }
++
+     #[test]
+     fn moves_wait_only_between_mounts() {
+         let mounts = mount_points(
+diff --git a/src/operation/recursive.rs b/src/operation/recursive.rs
+index 9f62747..3fc6fc7 100644
+--- a/src/operation/recursive.rs
++++ b/src/operation/recursive.rs
+@@ -1,7 +1,9 @@
+ // Copyright 2023 System76 <info@system76.com>
+ // SPDX-License-Identifier: GPL-3.0-only
+ 
++use super::transfer::{self, DoneFile};
+ use super::{Controller, OperationSelection, ReplaceResult, copy_unique_path};
++use crate::fl;
+ use crate::operation::{OperationError, sync_to_disk};
+ use anyhow::Context as AnyhowContext;
+ use compio::BufResult;
+@@ -40,6 +42,19 @@ fn is_gvfs_fuse_path(path: &std::path::Path) -> bool {
+     dirs::runtime_dir().is_some_and(|dir| path.starts_with(dir.join("gvfs")))
+ }
+ 
++/// Makes the next read come from the disk or server instead of memory.
++fn drop_cache(file: &compio::fs::File) {
++    use std::os::fd::AsRawFd;
++    // SAFETY: the file is open; the call only gives the kernel a hint.
++    let err = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
++    if err != 0 {
++        log::debug!(
++            "posix_fadvise failed: {}",
++            std::io::Error::from_raw_os_error(err)
++        );
++    }
++}
++
+ pub enum Method {
+     Copy,
+     Move { cross_device_copy: bool },
+@@ -88,6 +103,10 @@ pub struct Context {
+     pub(crate) op_sel: OperationSelection,
+     replace_result_opt: Option<ReplaceResult>,
+     remaining_conflicts: usize,
++    /// Checksum of the original, taken while it was copied.
++    crc: Option<u32>,
++    /// The file was already there from an earlier run of this transfer.
++    reused: bool,
+ }
+ 
+ pub trait OnProgress: Fn(&Op, &Progress) + 'static {}
+@@ -113,6 +132,8 @@ impl Context {
+             op_sel: OperationSelection::default(),
+             replace_result_opt: None,
+             remaining_conflicts: 0,
++            crc: None,
++            reused: false,
+         }
+     }
+ 
+@@ -125,6 +146,12 @@ impl Context {
+         let mut cleanup_ops = Vec::new();
+         let mut dirty_fds = Vec::new();
+         let mut dirty_dirs = HashSet::new();
++        let mut total_bytes = 0;
++        if let Some(transfer) = self.controller.transfer() {
++            for (from, to) in &transfer.earlier.partial {
++                transfer::remove_partial(from, to);
++            }
++        }
+         for (from_parent, to_parent) in from_to_pairs {
+             self.controller
+                 .check()
+@@ -136,6 +163,30 @@ impl Context {
+                 continue;
+             }
+ 
++            if fs::symlink_metadata(&from_parent).is_err()
++                && let Some(transfer) = self.controller.transfer()
++            {
++                // An earlier run of a move has removed the original after copying it.
++                let moved = transfer
++                    .earlier
++                    .done
++                    .keys()
++                    .any(|from| from.starts_with(&from_parent))
++                    || (transfer.is_continued()
++                        && matches!(method, Method::Move { .. })
++                        && fs::symlink_metadata(&to_parent).is_ok());
++                if moved {
++                    continue;
++                }
++                return Err(OperationError::from_err(
++                    fl!(
++                        "transfer-source-missing",
++                        path = from_parent.display().to_string()
++                    ),
++                    &self.controller,
++                ));
++            }
++
+             for entry in WalkDir::new(&from_parent).follow_root_links(false) {
+                 self.controller
+                     .check()
+@@ -153,6 +204,12 @@ impl Context {
+                     )
+                 })?;
+                 let file_type = entry.file_type();
++                let size = if file_type.is_file() {
++                    entry.metadata().map_or(0, |metadata| metadata.len())
++                } else {
++                    0
++                };
++                total_bytes += size;
+                 let from = entry.into_path();
+                 let kind = if file_type.is_dir() {
+                     OpKind::Mkdir
+@@ -198,6 +255,7 @@ impl Context {
+                     kind,
+                     from,
+                     to,
++                    size,
+                     skipped: Rc::new(Skip {
+                         normal: Cell::new(false),
+                         cleanup: Cell::new(false),
+@@ -233,6 +291,10 @@ impl Context {
+             })
+             .count();
+ 
++        let verify = self.controller.verify();
++        self.controller
++            .meter(|meter| meter.set_total(total_bytes, verify));
++
+         let total_ops = ops.len();
+         for (current_ops, mut op) in ops.into_iter().enumerate() {
+             self.controller
+@@ -240,6 +302,19 @@ impl Context {
+                 .await
+                 .map_err(|s| OperationError::from_state(s, &self.controller))?;
+ 
++            if op.is_cleanup && !dirty_fds.is_empty() {
++                // Originals are removed only after the copies are on the disk.
++                sync_to_disk(std::mem::take(&mut dirty_fds))
++                    .await
++                    .map_err(|e| OperationError::from_err(e, &self.controller))?;
++            }
++
++            let is_file = matches!(op.kind, OpKind::Copy | OpKind::Move { .. });
++            if is_file {
++                self.reused = false;
++                self.controller.meter(|meter| meter.start_file(&op.from));
++            }
++
+             let progress = Progress {
+                 current_ops,
+                 total_ops,
+@@ -260,6 +335,11 @@ impl Context {
+                 )
+             })?;
+             let OpResult { flow, sync_file } = result;
++            if is_file {
++                let worked = flow == OpFlow::Continue && !self.reused;
++                self.controller
++                    .meter(|meter| meter.finish_file(op.size, worked));
++            }
+ 
+             if let Some(file) = sync_file {
+                 dirty_fds.push((file, op.to.clone()));
+@@ -374,6 +454,7 @@ pub struct Op {
+     pub kind: OpKind,
+     pub from: PathBuf,
+     pub to: PathBuf,
++    pub size: u64,
+     pub skipped: Rc<Skip>,
+     pub is_cleanup: bool,
+ }
+@@ -390,6 +471,7 @@ impl Op {
+             from: self.from.clone(),
+             //TODO: it is strange to have `to` here
+             to: self.to.clone(),
++            size: 0,
+             skipped: self.skipped.clone(),
+             is_cleanup: true,
+         })
+@@ -404,6 +486,19 @@ impl Op {
+             return Ok(OpResult::skip());
+         }
+ 
++        if self.is_done_earlier(ctx).await {
++            if matches!(
++                self.kind,
++                OpKind::Move {
++                    cross_device_copy: true
++                }
++            ) {
++                self.skipped.cleanup.set(true);
++            }
++            ctx.reused = true;
++            return Ok(OpResult::continue_with(None));
++        }
++
+         let result = self.run_inner(ctx, progress).await;
+         if result.is_err() {
+             self.skipped.cleanup.set(true);
+@@ -412,6 +507,34 @@ impl Op {
+         result
+     }
+ 
++    /// Whether an earlier run of this transfer finished this file or link.
++    async fn is_done_earlier(&mut self, ctx: &Context) -> bool {
++        let Some(transfer) = ctx.controller.transfer() else {
++            return false;
++        };
++        match &self.kind {
++            OpKind::Copy | OpKind::Move { .. } => {
++                let Some(file) = transfer.earlier.done.get(&self.from).cloned() else {
++                    return false;
++                };
++                let from = self.from.clone();
++                let to = file.to.clone();
++                let done =
++                    compio::runtime::spawn_blocking(move || transfer::is_still_done(&from, &file))
++                        .await
++                        .unwrap_or(false);
++                if done {
++                    self.to = to;
++                }
++                done
++            }
++            OpKind::Symlink { target } => {
++                transfer.is_continued() && fs::read_link(&self.to).is_ok_and(|to| to == *target)
++            }
++            OpKind::Mkdir | OpKind::Remove | OpKind::Rmdir => false,
++        }
++    }
++
+     async fn run_inner(
+         &mut self,
+         ctx: &mut Context,
+@@ -494,7 +617,11 @@ impl Op {
+         progress: Progress,
+     ) -> Result<OpResult, Box<dyn Error>> {
+         crate::operation::actively_writing_add(self.to.clone());
+-        let result = self.copy(ctx, progress).await;
++        ctx.crc = None;
++        let result = match self.copy(ctx, progress).await {
++            Ok(result) if result.flow == OpFlow::Continue => self.finish_copy(ctx, result).await,
++            result => result,
++        };
+ 
+         if result.is_err() {
+             _ = compio::fs::remove_file(&self.to).await;
+@@ -504,6 +631,111 @@ impl Op {
+         result
+     }
+ 
++    /// Checks the copy if wanted, and notes it in the journal.
++    async fn finish_copy(
++        &self,
++        ctx: &mut Context,
++        mut result: OpResult,
++    ) -> Result<OpResult, Box<dyn Error>> {
++        let mut safe = false;
++        if ctx.controller.verify() {
++            self.verify(ctx).await?;
++            safe = true;
++        }
++        if let Some(transfer) = ctx.controller.transfer().cloned() {
++            if !safe
++                && self.size >= transfer::SYNC_SIZE
++                && let Some(file) = &result.sync_file
++            {
++                file.sync_all().await.context("failed to write to disk")?;
++                safe = true;
++            }
++            let (from, to) = futures::join!(
++                compio::fs::metadata(&self.from),
++                compio::fs::metadata(&self.to)
++            );
++            if let (Ok(from), Ok(to)) = (from, to) {
++                let file = DoneFile {
++                    to: self.to.clone(),
++                    size: to.len(),
++                    mtime: transfer::nanos(from.modified()),
++                    safe,
++                };
++                transfer.file_done(&self.from, &file);
++            }
++        }
++        if safe && let Some(file) = result.sync_file.take() {
++            file.close().await.context("failed to close")?;
++        }
++        Ok(result)
++    }
++
++    /// Reads the copy back from the disk and compares its checksum with the original.
++    async fn verify(&self, ctx: &mut Context) -> Result<(), Box<dyn Error>> {
++        let expected = match ctx.crc.take() {
++            Some(crc) => crc,
++            None => self.checksum(ctx, &self.from, false).await?,
++        };
++        if self.checksum(ctx, &self.to, true).await? == expected {
++            return Ok(());
++        }
++        tracing::error!("checksum of {} differs", self.to.display());
++        Err(fl!("verify-failed", name = self.to.display().to_string()).into())
++    }
++
++    async fn checksum(
++        &self,
++        ctx: &mut Context,
++        path: &std::path::Path,
++        is_copy: bool,
++    ) -> Result<u32, Box<dyn Error>> {
++        let file = compio::fs::File::open(path)
++            .await
++            .with_context(|| format!("failed to open {} for checking", path.display()))?;
++        if is_copy {
++            file.sync_all().await.context("failed to write to disk")?;
++            drop_cache(&file);
++        }
++        let mut crc = crc32fast::Hasher::new();
++        let mut buf = std::mem::take(&mut ctx.buf);
++        let mut pos = 0;
++        let mut last_progress_update = Instant::now();
++        let result = loop {
++            let BufResult(result, buf_out) = file.read_at(buf, pos).await;
++            buf = buf_out;
++            match result {
++                Ok(0) => break Ok(crc.finalize()),
++                Ok(count) => {
++                    crc.update(&buf[..count]);
++                    pos += count as u64;
++                }
++                Err(why) => {
++                    break Err(anyhow::Error::from(why)
++                        .context(format!("failed to read {} for checking", path.display()))
++                        .into());
++                }
++            }
++            let now = Instant::now();
++            if now.duration_since(last_progress_update).as_millis() > 49 {
++                last_progress_update = now;
++                if is_copy
++                    && let Some(fraction) = ctx.controller.meter(|meter| {
++                        meter.checked(pos, self.size, now);
++                        meter.fraction()
++                    })
++                {
++                    ctx.controller.set_progress(fraction);
++                }
++                if let Err(state) = ctx.controller.check().await {
++                    break Err(OperationError::from_state(state, &ctx.controller).into());
++                }
++            }
++        };
++        ctx.buf = buf;
++        _ = file.close().await;
++        result
++    }
++
+     async fn copy(
+         &mut self,
+         ctx: &mut Context,
+@@ -519,6 +751,10 @@ impl Op {
+             }
+         }
+ 
++        if let Some(transfer) = ctx.controller.transfer() {
++            transfer.file_started(&self.from, &self.to);
++        }
++
+         let (from_file_open_result, metadata, to_file_open_result) = cosmic::iced::futures::join!(
+             async {
+                 compio::fs::OpenOptions::new()
+@@ -577,6 +813,7 @@ impl Op {
+         let mut buf_in = std::mem::take(&mut ctx.buf);
+         // Track where the current read/write position is at.
+         let mut pos = 0;
++        let mut crc = ctx.controller.verify().then(crc32fast::Hasher::new);
+ 
+         loop {
+             let BufResult(result, buf_out) = from_file.read_at(buf_in, pos).await;
+@@ -610,6 +847,10 @@ impl Op {
+                 }
+             };
+ 
++            if let Some(crc) = &mut crc {
++                crc.update(&buf_out[..count]);
++            }
++
+             let BufResult(result, buf_out_slice) =
+                 to_file.write_all_at(buf_out.slice(..count), pos).await;
+             let buf_out = buf_out_slice.into_inner();
+@@ -659,6 +900,7 @@ impl Op {
+         }
+ 
+         ctx.buf = buf_in;
++        ctx.crc = crc.map(crc32fast::Hasher::finalize);
+ 
+         if let Some(metadata) = metadata.as_ref() {
+             let mut times = fs::FileTimes::new();
+@@ -798,3 +1040,37 @@ impl Op {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn op(dir: &std::path::Path) -> Op {
++        Op {
++            kind: OpKind::Copy,
++            from: dir.join("from"),
++            to: dir.join("to"),
++            size: 4,
++            skipped: Rc::new(Skip {
++                normal: Cell::new(false),
++                cleanup: Cell::new(false),
++            }),
++            is_cleanup: false,
++        }
++    }
++
++    #[compio::test]
++    async fn check_finds_a_damaged_copy() {
++        let dir = tempfile::tempdir().unwrap();
++        let op = op(dir.path());
++        fs::write(&op.from, "data").unwrap();
++        fs::write(&op.to, "data").unwrap();
++        let mut ctx = Context::new(Controller::default());
++        op.verify(&mut ctx).await.unwrap();
++        // The checksum taken while copying is the one that counts
++        ctx.crc = Some(crc32fast::hash(b"dada"));
++        assert!(op.verify(&mut ctx).await.is_err());
++        fs::write(&op.to, "dat\0").unwrap();
++        assert!(op.verify(&mut ctx).await.is_err());
++    }
++}
+diff --git a/src/operation/transfer.rs b/src/operation/transfer.rs
+new file mode 100644
+index 0000000..e8e3c04
+--- /dev/null
++++ b/src/operation/transfer.rs
+@@ -0,0 +1,945 @@
++//! Progress numbers, the on-disk journal and the optional checksum of copies and moves.
++//!
++//! Each queued copy or move has two files in `$XDG_STATE_HOME/cosmic-files-tabs/transfers/`:
++//! `<id>.json` says what to transfer and how it ended, `<id>.log` gets one line when a file is
++//! started and one when it is finished. After a crash or reboot the transfer continues with the
++//! files the log does not list as finished. The process that runs a transfer holds a lock on its
++//! log, so another window never takes over a transfer that is still running.
++
++use std::collections::{HashMap, VecDeque};
++use std::ffi::OsString;
++use std::fs::{self, File, OpenOptions};
++use std::io::{self, BufRead, Read, Write};
++use std::os::unix::ffi::{OsStrExt, OsStringExt};
++use std::path::{Path, PathBuf};
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
++
++use serde::{Deserialize, Serialize};
++
++use super::Operation;
++
++/// Files from this size on are flushed to disk before they count as finished. Smaller ones are
++/// flushed together at the end, and compared with the original when a transfer is continued.
++pub const SYNC_SIZE: u64 = 8 * 1024 * 1024;
++/// Finished transfers kept as history.
++const KEEP: usize = 50;
++/// The speed is the average over this time.
++const SPEED_WINDOW: Duration = Duration::from_secs(8);
++/// A longer gap between two updates (pause, question to the user) starts a new average.
++const SPEED_GAP: Duration = Duration::from_secs(3);
++
++/// How much of an operation is done. All sizes in bytes.
++#[derive(Debug, Default)]
++pub struct Meter {
++    total: u64,
++    verify: bool,
++    /// Work of finished files; a verified file counts twice (copy and check).
++    finished: u64,
++    /// Work of the file in progress.
++    current: u64,
++    /// Part of `finished` that was not done in this run (skipped or copied earlier).
++    skipped: u64,
++    file: Option<PathBuf>,
++    checking: bool,
++    samples: VecDeque<(Instant, u64)>,
++}
++
++/// A copy of the numbers for the user interface.
++#[derive(Clone, Debug, PartialEq)]
++pub struct MeterView {
++    pub done: u64,
++    pub total: u64,
++    pub per_second: Option<u64>,
++    pub left: Option<Duration>,
++    pub file: Option<String>,
++    pub checking: bool,
++}
++
++impl Meter {
++    fn factor(&self) -> u64 {
++        if self.verify { 2 } else { 1 }
++    }
++
++    pub fn set_total(&mut self, total: u64, verify: bool) {
++        *self = Self {
++            total,
++            verify,
++            ..Self::default()
++        };
++    }
++
++    pub fn start_file(&mut self, path: &Path) {
++        self.file = Some(path.to_path_buf());
++        self.current = 0;
++        self.checking = false;
++    }
++
++    /// Bytes copied of the current file.
++    pub fn copied(&mut self, bytes: u64, now: Instant) {
++        self.checking = false;
++        self.current = bytes;
++        self.sample(now);
++    }
++
++    /// Bytes checked of the current file, which has `size` bytes.
++    pub fn checked(&mut self, bytes: u64, size: u64, now: Instant) {
++        self.checking = true;
++        self.current = size + bytes;
++        self.sample(now);
++    }
++
++    /// The current file is finished. `worked` is false when nothing had to be copied.
++    pub fn finish_file(&mut self, size: u64, worked: bool) {
++        let work = size * self.factor();
++        self.finished += work;
++        if !worked {
++            self.skipped += work;
++        }
++        self.current = 0;
++        self.checking = false;
++    }
++
++    fn sample(&mut self, now: Instant) {
++        let work = (self.finished + self.current).saturating_sub(self.skipped);
++        if self
++            .samples
++            .back()
++            .is_some_and(|(at, _)| now.duration_since(*at) > SPEED_GAP)
++        {
++            self.samples.clear();
++        }
++        self.samples.push_back((now, work));
++        while self.samples.len() > 2 && now.duration_since(self.samples[0].0) > SPEED_WINDOW {
++            self.samples.pop_front();
++        }
++    }
++
++    /// 0.0 to 1.0; `None` when the total is not known.
++    pub fn fraction(&self) -> Option<f32> {
++        let total = self.total * self.factor();
++        (total > 0).then(|| ((self.finished + self.current) as f64 / total as f64).min(1.0) as f32)
++    }
++
++    pub fn view(&self) -> Option<MeterView> {
++        let total = self.total * self.factor();
++        if total == 0 {
++            return None;
++        }
++        let work = (self.finished + self.current).min(total);
++        let per_second = match (self.samples.front(), self.samples.back()) {
++            (Some((t0, b0)), Some((t1, b1))) if *t1 > *t0 + Duration::from_millis(500) => {
++                Some((b1.saturating_sub(*b0) as f64 / (*t1 - *t0).as_secs_f64()) as u64)
++            }
++            _ => None,
++        }
++        .filter(|speed| *speed > 0);
++        Some(MeterView {
++            done: work / self.factor(),
++            total: self.total,
++            per_second,
++            left: per_second.map(|speed| Duration::from_secs((total - work) / speed)),
++            file: self
++                .file
++                .as_ref()
++                .and_then(|path| path.file_name())
++                .map(|name| name.to_string_lossy().into_owned()),
++            checking: self.checking,
++        })
++    }
++}
++
++/// `1:05:09` or `5:09`.
++pub fn format_left(left: Duration) -> String {
++    let s = left.as_secs();
++    if s >= 3600 {
++        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
++    } else {
++        format!("{}:{:02}", s / 60, s % 60)
++    }
++}
++
++/// A path in JSON: text, or a list of bytes when it is not valid UTF-8.
++#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
++#[serde(untagged)]
++enum JsonPath {
++    Text(String),
++    Bytes(Vec<u8>),
++}
++
++impl From<&Path> for JsonPath {
++    fn from(path: &Path) -> Self {
++        match path.to_str() {
++            Some(text) => Self::Text(text.to_string()),
++            None => Self::Bytes(path.as_os_str().as_bytes().to_vec()),
++        }
++    }
++}
++
++impl From<&JsonPath> for PathBuf {
++    fn from(path: &JsonPath) -> Self {
++        match path {
++            JsonPath::Text(text) => Self::from(text),
++            JsonPath::Bytes(bytes) => Self::from(OsString::from_vec(bytes.clone())),
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
++pub enum RecordState {
++    /// Waiting or running. Without a process that holds the lock: interrupted.
++    Open,
++    Done,
++    Failed,
++    Cancelled,
++}
++
++/// Content of `<id>.json`.
++#[derive(Clone, Debug, Deserialize, Serialize)]
++struct Record {
++    /// `None` for a copy, else the `cross_device_copy` value of the move.
++    moving: Option<bool>,
++    paths: Vec<JsonPath>,
++    to: JsonPath,
++    /// Where each item goes, set when the transfer starts (a duplicate gets a new name).
++    #[serde(default)]
++    pairs: Option<Vec<(JsonPath, JsonPath)>>,
++    verify: bool,
++    state: RecordState,
++    /// The user was asked whether to continue and chose "later".
++    #[serde(default)]
++    asked: bool,
++}
++
++#[derive(Debug, Deserialize, Serialize)]
++enum LogLine {
++    Start {
++        from: JsonPath,
++        to: JsonPath,
++    },
++    Done {
++        from: JsonPath,
++        to: JsonPath,
++        size: u64,
++        mtime: Option<u128>,
++        /// Known to be on the disk: flushed or read back.
++        safe: bool,
++    },
++}
++
++/// A file that was finished in an earlier run.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub struct DoneFile {
++    pub to: PathBuf,
++    pub size: u64,
++    pub mtime: Option<u128>,
++    pub safe: bool,
++}
++
++/// What an earlier run of a transfer did.
++#[derive(Debug, Default)]
++pub struct Earlier {
++    pub done: HashMap<PathBuf, DoneFile>,
++    /// Files that were started and not finished: source and incomplete target.
++    pub partial: Vec<(PathBuf, PathBuf)>,
++}
++
++/// A transfer from an earlier run, for the list in the user interface.
++#[derive(Clone, Debug)]
++pub struct SavedTransfer {
++    pub id: String,
++    pub operation: Operation,
++    pub state: RecordState,
++    pub verify: bool,
++    pub asked: bool,
++}
++
++/// The journal of one transfer that this process runs.
++#[derive(Debug)]
++pub struct Transfer {
++    json: PathBuf,
++    record: Mutex<Record>,
++    /// Locked while this process owns the transfer.
++    log: Mutex<File>,
++    pub verify: bool,
++    pub earlier: Earlier,
++    continued: bool,
++}
++
++pub fn default_dir() -> Option<PathBuf> {
++    Some(dirs::state_dir()?.join("cosmic-files-tabs/transfers"))
++}
++
++fn mtime(metadata: &fs::Metadata) -> Option<u128> {
++    nanos(metadata.modified())
++}
++
++/// A modification time as stored in the log.
++pub fn nanos(modified: io::Result<SystemTime>) -> Option<u128> {
++    Some(modified.ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos())
++}
++
++impl Transfer {
++    /// Starts a journal for a copy or move; `None` for other operations.
++    pub fn create(
++        dir: &Path,
++        operation: &Operation,
++        verify: bool,
++    ) -> io::Result<Option<Arc<Self>>> {
++        let (moving, paths, to) = match operation {
++            Operation::Copy { paths, to } => (None, paths, to),
++            Operation::Move {
++                paths,
++                to,
++                cross_device_copy,
++            } => (Some(*cross_device_copy), paths, to),
++            _ => return Ok(None),
++        };
++        let record = Record {
++            moving,
++            paths: paths.iter().map(|path| path.as_path().into()).collect(),
++            to: to.as_path().into(),
++            pairs: None,
++            verify,
++            state: RecordState::Open,
++            asked: false,
++        };
++        fs::create_dir_all(dir)?;
++        let time = SystemTime::now()
++            .duration_since(UNIX_EPOCH)
++            .unwrap_or_default()
++            .as_nanos();
++        // Sorts by age; the process id keeps two windows apart.
++        let id = format!("{time:020}-{}", std::process::id());
++        let log = OpenOptions::new()
++            .append(true)
++            .create_new(true)
++            .open(dir.join(format!("{id}.log")))?;
++        log.try_lock()?;
++        let json = dir.join(format!("{id}.json"));
++        write_record(&json, &record)?;
++        Ok(Some(Arc::new(Self {
++            json,
++            record: Mutex::new(record),
++            log: Mutex::new(log),
++            verify,
++            earlier: Earlier::default(),
++            continued: false,
++        })))
++    }
++
++    /// Takes over a transfer that failed or was interrupted. Fails when it runs in another window.
++    pub fn resume(dir: &Path, id: &str) -> io::Result<(Operation, Arc<Self>)> {
++        let json = dir.join(format!("{id}.json"));
++        let log = OpenOptions::new()
++            .append(true)
++            .read(true)
++            .open(dir.join(format!("{id}.log")))?;
++        log.try_lock()?;
++        // Read after the lock, so the result of another window is seen.
++        let mut record = read_record(&json)?;
++        if record.state == RecordState::Done {
++            return Err(io::Error::other("the transfer is already complete"));
++        }
++        record.state = RecordState::Open;
++        write_record(&json, &record)?;
++        let earlier = read_log(&log)?;
++        // A line cut off by a crash must not swallow the next one.
++        (&log).write_all(b"\n")?;
++        Ok((
++            record.operation(),
++            Arc::new(Self {
++                continued: record.pairs.is_some(),
++                json,
++                verify: record.verify,
++                record: Mutex::new(record),
++                log: Mutex::new(log),
++                earlier,
++            }),
++        ))
++    }
++
++    pub fn id(&self) -> String {
++        self.json
++            .file_stem()
++            .map(|id| id.to_string_lossy().into_owned())
++            .unwrap_or_default()
++    }
++
++    /// Whether an earlier run already worked on it.
++    pub fn is_continued(&self) -> bool {
++        self.continued
++    }
++
++    /// The source and target pairs of the first run.
++    pub fn pairs(&self) -> Option<Vec<(PathBuf, PathBuf)>> {
++        let record = self.record.lock().unwrap();
++        let pairs = record.pairs.as_ref()?;
++        Some(
++            pairs
++                .iter()
++                .map(|(from, to)| (from.into(), to.into()))
++                .collect(),
++        )
++    }
++
++    pub fn set_pairs(&self, pairs: &[(PathBuf, PathBuf)]) {
++        self.update(|record| {
++            record.pairs = Some(
++                pairs
++                    .iter()
++                    .map(|(from, to)| (from.as_path().into(), to.as_path().into()))
++                    .collect(),
++            );
++        });
++    }
++
++    pub fn set_state(&self, state: RecordState) {
++        self.update(|record| record.state = state);
++    }
++
++    fn update(&self, change: impl FnOnce(&mut Record)) {
++        let mut record = self.record.lock().unwrap();
++        change(&mut record);
++        if let Err(err) = write_record(&self.json, &record) {
++            log::warn!("failed to write {}: {err}", self.json.display());
++        }
++    }
++
++    pub fn file_started(&self, from: &Path, to: &Path) {
++        self.append(&LogLine::Start {
++            from: from.into(),
++            to: to.into(),
++        });
++    }
++
++    pub fn file_done(&self, from: &Path, file: &DoneFile) {
++        self.append(&LogLine::Done {
++            from: from.into(),
++            to: file.to.as_path().into(),
++            size: file.size,
++            mtime: file.mtime,
++            safe: file.safe,
++        });
++    }
++
++    fn append(&self, line: &LogLine) {
++        // One write per line, so a crash cuts off at most the last one.
++        let result = serde_json::to_string(line)
++            .map_err(io::Error::from)
++            .and_then(|text| {
++                self.log
++                    .lock()
++                    .unwrap()
++                    .write_all(format!("{text}\n").as_bytes())
++            });
++        if let Err(err) = result {
++            log::warn!("failed to log progress for {}: {err}", self.json.display());
++        }
++    }
++}
++
++impl Record {
++    fn operation(&self) -> Operation {
++        let paths = self.paths.iter().map(PathBuf::from).collect();
++        let to = PathBuf::from(&self.to);
++        match self.moving {
++            None => Operation::Copy { paths, to },
++            Some(cross_device_copy) => Operation::Move {
++                paths,
++                to,
++                cross_device_copy,
++            },
++        }
++    }
++}
++
++fn read_record(json: &Path) -> io::Result<Record> {
++    Ok(serde_json::from_slice(&fs::read(json)?)?)
++}
++
++fn write_record(json: &Path, record: &Record) -> io::Result<()> {
++    let tmp = json.with_extension("tmp");
++    fs::write(&tmp, serde_json::to_vec(record)?)?;
++    fs::rename(&tmp, json)
++}
++
++fn read_log(log: &File) -> io::Result<Earlier> {
++    let mut earlier = Earlier::default();
++    let mut started: HashMap<PathBuf, PathBuf> = HashMap::new();
++    for line in io::BufReader::new(log).split(b'\n') {
++        // Skips empty lines and one that a crash cut off.
++        match serde_json::from_slice(&line?) {
++            Ok(LogLine::Start { from, to }) => {
++                started.insert((&to).into(), (&from).into());
++            }
++            Ok(LogLine::Done {
++                from,
++                to,
++                size,
++                mtime,
++                safe,
++            }) => {
++                let to = PathBuf::from(&to);
++                started.remove(&to);
++                earlier.done.insert(
++                    (&from).into(),
++                    DoneFile {
++                        to,
++                        size,
++                        mtime,
++                        safe,
++                    },
++                );
++            }
++            Err(_) => {}
++        }
++    }
++    earlier.partial = started.into_iter().map(|(to, from)| (from, to)).collect();
++    Ok(earlier)
++}
++
++/// Saved transfers that no running process owns, newest first. Drops cancelled ones and old history.
++pub fn scan(dir: &Path) -> Vec<SavedTransfer> {
++    let Ok(entries) = fs::read_dir(dir) else {
++        return Vec::new();
++    };
++    let mut ids: Vec<String> = entries
++        .filter_map(|entry| {
++            Some(
++                entry
++                    .ok()?
++                    .file_name()
++                    .to_str()?
++                    .strip_suffix(".json")?
++                    .to_string(),
++            )
++        })
++        .collect();
++    ids.sort();
++    let mut saved = Vec::new();
++    let mut finished = 0;
++    for id in ids.into_iter().rev() {
++        let json = dir.join(format!("{id}.json"));
++        let Ok(record) = read_record(&json) else {
++            continue;
++        };
++        if record.state != RecordState::Done && is_owned(dir, &id) {
++            continue;
++        }
++        let drop = match record.state {
++            RecordState::Cancelled => true,
++            RecordState::Done => {
++                finished += 1;
++                finished > KEEP
++            }
++            RecordState::Open | RecordState::Failed => false,
++        };
++        if drop {
++            forget(dir, &id);
++            continue;
++        }
++        saved.push(SavedTransfer {
++            operation: record.operation(),
++            state: record.state,
++            verify: record.verify,
++            asked: record.asked,
++            id,
++        });
++    }
++    saved
++}
++
++fn is_owned(dir: &Path, id: &str) -> bool {
++    File::open(dir.join(format!("{id}.log"))).is_ok_and(|log| log.try_lock().is_err())
++}
++
++/// Remembers that the user does not want to be asked about a transfer again.
++pub fn set_asked(dir: &Path, id: &str) {
++    let json = dir.join(format!("{id}.json"));
++    if !is_owned(dir, id)
++        && let Ok(mut record) = read_record(&json)
++    {
++        record.asked = true;
++        if let Err(err) = write_record(&json, &record) {
++            log::warn!("failed to write {}: {err}", json.display());
++        }
++    }
++}
++
++/// Deletes the journal of a transfer. Copied files stay.
++pub fn forget(dir: &Path, id: &str) {
++    for end in ["json", "log"] {
++        let path = dir.join(format!("{id}.{end}"));
++        if let Err(err) = fs::remove_file(&path)
++            && err.kind() != io::ErrorKind::NotFound
++        {
++            log::warn!("failed to remove {}: {err}", path.display());
++        }
++    }
++}
++
++/// Removes the incomplete file an interrupted run left behind. Keeps it when the original is gone
++/// or smaller, because then it may be something else.
++pub fn remove_partial(from: &Path, to: &Path) {
++    let (Ok(source), Ok(target)) = (fs::metadata(from), fs::symlink_metadata(to)) else {
++        return;
++    };
++    if target.is_file() && target.len() <= source.len() {
++        log::info!("removing incomplete {}", to.display());
++        if let Err(err) = fs::remove_file(to) {
++            log::warn!("failed to remove incomplete {}: {err}", to.display());
++        }
++    }
++}
++
++/// Forgets an interrupted transfer and removes its incomplete file.
++pub fn discard(dir: &Path, id: &str) -> io::Result<()> {
++    let (_, transfer) = Transfer::resume(dir, id)?;
++    for (from, to) in &transfer.earlier.partial {
++        remove_partial(from, to);
++    }
++    forget(dir, id);
++    Ok(())
++}
++
++/// Whether a file finished in an earlier run can stay: same size as then, and the original did not
++/// change. A file that may not have reached the disk is compared byte by byte.
++pub fn is_still_done(from: &Path, file: &DoneFile) -> bool {
++    let Ok(target) = fs::symlink_metadata(&file.to) else {
++        return false;
++    };
++    if !target.is_file() || target.len() != file.size {
++        return false;
++    }
++    let Ok(source) = fs::symlink_metadata(from) else {
++        return false;
++    };
++    source.len() == file.size
++        && mtime(&source) == file.mtime
++        && (file.safe || same_content(from, &file.to).unwrap_or(false))
++}
++
++fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
++    Ok(crc_of(a)? == crc_of(b)?)
++}
++
++fn crc_of(path: &Path) -> io::Result<u32> {
++    let mut file = File::open(path)?;
++    let mut crc = crc32fast::Hasher::new();
++    let mut buf = vec![0; 128 * 1024];
++    loop {
++        match file.read(&mut buf)? {
++            0 => return Ok(crc.finalize()),
++            count => crc.update(&buf[..count]),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use cosmic::iced::futures::StreamExt;
++    use cosmic::iced::futures::future::{Either, select};
++    use tempfile::tempdir;
++
++    fn copy_op(dir: &Path) -> Operation {
++        Operation::Copy {
++            paths: vec![dir.join("a"), dir.join("b")],
++            to: dir.join("target"),
++        }
++    }
++
++    fn done(to: PathBuf, size: u64, mtime: Option<u128>, safe: bool) -> DoneFile {
++        DoneFile {
++            to,
++            size,
++            mtime,
++            safe,
++        }
++    }
++
++    #[test]
++    fn running_transfer_is_not_offered_and_cannot_be_taken_over() {
++        let dir = tempdir().unwrap();
++        let transfer = Transfer::create(dir.path(), &copy_op(dir.path()), false)
++            .unwrap()
++            .unwrap();
++        assert!(scan(dir.path()).is_empty());
++        assert!(Transfer::resume(dir.path(), &transfer.id()).is_err());
++        let id = transfer.id();
++        drop(transfer);
++        assert_eq!(scan(dir.path())[0].id, id);
++        assert!(Transfer::resume(dir.path(), &id).is_ok());
++    }
++
++    #[test]
++    fn interrupted_transfer_remembers_finished_and_partial_files() {
++        let dir = tempdir().unwrap();
++        let transfer = Transfer::create(dir.path(), &copy_op(dir.path()), true)
++            .unwrap()
++            .unwrap();
++        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
++        // Not valid UTF-8
++        let odd = PathBuf::from(OsString::from_vec(b"/x/\xff".to_vec()));
++        transfer.set_pairs(&[(a.clone(), odd.clone())]);
++        transfer.file_started(&a, &odd);
++        let file = done(odd.clone(), 3, Some(7), true);
++        transfer.file_done(&a, &file);
++        transfer.file_started(&b, Path::new("/x/b"));
++        let id = transfer.id();
++        // A crash in the middle of a line
++        transfer
++            .log
++            .lock()
++            .unwrap()
++            .write_all(b"{\"Done\":{\"fr")
++            .unwrap();
++        drop(transfer);
++
++        let (operation, transfer) = Transfer::resume(dir.path(), &id).unwrap();
++        assert!(matches!(operation, Operation::Copy { ref paths, .. } if paths.len() == 2));
++        assert!(transfer.verify);
++        assert_eq!(transfer.pairs(), Some(vec![(a.clone(), odd)]));
++        assert_eq!(transfer.earlier.done.get(&a), Some(&file));
++        assert_eq!(
++            transfer.earlier.partial,
++            [(b.clone(), PathBuf::from("/x/b"))]
++        );
++
++        // The line after the cut-off one counts
++        transfer.file_done(&b, &done("/x/b".into(), 1, None, false));
++        drop(transfer);
++        let (_, transfer) = Transfer::resume(dir.path(), &id).unwrap();
++        assert_eq!(transfer.earlier.done.len(), 2);
++        assert!(transfer.earlier.partial.is_empty());
++    }
++
++    #[test]
++    fn scan_keeps_history_and_drops_cancelled() {
++        let dir = tempdir().unwrap();
++        for state in [
++            RecordState::Done,
++            RecordState::Failed,
++            RecordState::Cancelled,
++        ] {
++            let transfer = Transfer::create(dir.path(), &copy_op(dir.path()), false)
++                .unwrap()
++                .unwrap();
++            transfer.set_state(state);
++        }
++        let states: Vec<_> = scan(dir.path()).iter().map(|saved| saved.state).collect();
++        assert_eq!(states, [RecordState::Failed, RecordState::Done]);
++        // json and log of the two that are left
++        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
++    }
++
++    #[test]
++    fn partial_file_is_removed_only_next_to_its_original() {
++        let dir = tempdir().unwrap();
++        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
++        fs::write(&to, "12").unwrap();
++        remove_partial(&from, &to);
++        assert!(to.exists(), "original is gone");
++        fs::write(&from, "1").unwrap();
++        remove_partial(&from, &to);
++        assert!(to.exists(), "original is smaller");
++        fs::write(&from, "1234").unwrap();
++        remove_partial(&from, &to);
++        assert!(!to.exists());
++    }
++
++    #[test]
++    fn finished_file_is_checked_before_it_is_trusted() {
++        let dir = tempdir().unwrap();
++        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
++        fs::write(&from, "data").unwrap();
++        fs::write(&to, "dat\0").unwrap();
++        let time = mtime(&fs::metadata(&from).unwrap());
++        assert!(is_still_done(&from, &done(to.clone(), 4, time, true)));
++        assert!(!is_still_done(&from, &done(to.clone(), 4, time, false)));
++        fs::write(&to, "data").unwrap();
++        assert!(is_still_done(&from, &done(to.clone(), 4, time, false)));
++        assert!(!is_still_done(&from, &done(to.clone(), 4, Some(1), true)));
++        fs::write(&to, "dat").unwrap();
++        assert!(!is_still_done(&from, &done(to, 4, time, true)));
++    }
++
++    #[test]
++    fn meter_shows_speed_and_time_left() {
++        let start = Instant::now();
++        let at = |s: u64| start + Duration::from_secs(s);
++        let mut meter = Meter::default();
++        assert_eq!(meter.view(), None);
++        meter.set_total(1000, false);
++        meter.start_file(Path::new("/a/film"));
++        meter.copied(0, at(0));
++        meter.copied(100, at(1));
++        meter.copied(200, at(2));
++        let view = meter.view().unwrap();
++        assert_eq!((view.done, view.total), (200, 1000));
++        assert_eq!(view.per_second, Some(100));
++        assert_eq!(view.left, Some(Duration::from_secs(8)));
++        assert_eq!(view.file.as_deref(), Some("film"));
++        // A pause does not count as slow copying
++        meter.copied(200, at(60));
++        meter.copied(400, at(62));
++        assert_eq!(meter.view().unwrap().per_second, Some(100));
++    }
++
++    #[test]
++    fn meter_counts_check_and_ignores_skipped_files_for_speed() {
++        let start = Instant::now();
++        let mut meter = Meter::default();
++        meter.set_total(300, true);
++        meter.finish_file(100, false);
++        meter.copied(0, start);
++        meter.copied(100, start + Duration::from_secs(1));
++        assert_eq!(meter.fraction(), Some(0.5));
++        meter.checked(100, 100, start + Duration::from_secs(2));
++        let view = meter.view().unwrap();
++        assert!(view.checking);
++        assert_eq!((view.done, view.per_second), (200, Some(100)));
++        assert_eq!(view.left, Some(Duration::from_secs(2)));
++    }
++
++    #[test]
++    fn formats_time_left() {
++        assert_eq!(format_left(Duration::from_secs(65)), "1:05");
++        assert_eq!(format_left(Duration::from_secs(3909)), "1:05:09");
++    }
++
++    /// Runs an operation as the app does. Any question to the user fails the test.
++    async fn run(
++        operation: Operation,
++        transfer: Arc<Transfer>,
++    ) -> Result<(), super::super::OperationError> {
++        let (tx, mut rx) = cosmic::iced::futures::channel::mpsc::channel(1);
++        let controller = super::super::Controller::default();
++        controller.set_verify(transfer.verify);
++        controller.set_transfer(transfer);
++        let tx = Arc::new(tokio::sync::Mutex::new(tx));
++        let perform = std::pin::pin!(operation.perform(&tx, controller));
++        let question = std::pin::pin!(rx.next());
++        match select(perform, question).await {
++            Either::Left((result, _)) => result.map(|_| ()),
++            Either::Right(_) => panic!("the user was asked something"),
++        }
++    }
++
++    /// `from/{a,b,c}`, where an earlier run finished `a` and stopped in the middle of `b`.
++    fn interrupted(dir: &Path, moving: bool, verify: bool) -> String {
++        let (from, to) = (dir.join("from"), dir.join("to"));
++        fs::create_dir_all(&from).unwrap();
++        fs::create_dir_all(to.join("from")).unwrap();
++        for name in ["a", "b", "c"] {
++            fs::write(from.join(name), format!("content of {name}")).unwrap();
++        }
++        let paths = vec![from.clone()];
++        let operation = if moving {
++            Operation::Move {
++                paths,
++                to: to.clone(),
++                cross_device_copy: false,
++            }
++        } else {
++            Operation::Copy {
++                paths,
++                to: to.clone(),
++            }
++        };
++        let transfer = Transfer::create(&dir.join("state"), &operation, verify)
++            .unwrap()
++            .unwrap();
++        transfer.set_pairs(&[(from.clone(), to.join("from"))]);
++        // Same size, other content: shows later whether it was copied again
++        fs::write(to.join("from/a"), "CONTENT OF A").unwrap();
++        transfer.file_started(&from.join("a"), &to.join("from/a"));
++        let time = mtime(&fs::metadata(from.join("a")).unwrap());
++        transfer.file_done(&from.join("a"), &done(to.join("from/a"), 12, time, true));
++        fs::write(to.join("from/b"), "cont").unwrap();
++        transfer.file_started(&from.join("b"), &to.join("from/b"));
++        transfer.id()
++    }
++
++    fn read(dir: &Path, name: &str) -> String {
++        fs::read_to_string(dir.join("to/from").join(name)).unwrap()
++    }
++
++    #[compio::test]
++    async fn continued_copy_does_only_the_rest() {
++        let dir = tempdir().unwrap();
++        let id = interrupted(dir.path(), false, false);
++        let (operation, transfer) = Transfer::resume(&dir.path().join("state"), &id).unwrap();
++        run(operation, transfer).await.unwrap();
++        assert_eq!(read(dir.path(), "a"), "CONTENT OF A");
++        assert_eq!(read(dir.path(), "b"), "content of b");
++        assert_eq!(read(dir.path(), "c"), "content of c");
++        assert!(dir.path().join("from/a").exists());
++        assert!(!dir.path().join("to/from (Copy 1)").exists());
++    }
++
++    #[compio::test]
++    async fn continued_move_removes_originals_also_after_a_partial_cleanup() {
++        let dir = tempdir().unwrap();
++        let id = interrupted(dir.path(), true, false);
++        // The earlier run had begun to remove originals
++        fs::remove_file(dir.path().join("from/a")).unwrap();
++        let state = dir.path().join("state");
++        let (operation, transfer) = Transfer::resume(&state, &id).unwrap();
++        run(operation, transfer).await.unwrap();
++        assert!(!dir.path().join("from").exists());
++        assert_eq!(read(dir.path(), "a"), "CONTENT OF A");
++        assert_eq!(read(dir.path(), "b"), "content of b");
++        assert_eq!(read(dir.path(), "c"), "content of c");
++
++        // Continuing once more, with all originals gone, is fine too
++        let (operation, transfer) = Transfer::resume(&state, &id).unwrap();
++        run(operation, transfer).await.unwrap();
++        assert_eq!(read(dir.path(), "b"), "content of b");
++    }
++
++    #[compio::test]
++    async fn continued_transfer_needs_its_folders() {
++        let dir = tempdir().unwrap();
++        let id = interrupted(dir.path(), true, false);
++        let state = dir.path().join("state");
++        fs::rename(dir.path().join("to"), dir.path().join("unplugged")).unwrap();
++        let (operation, transfer) = Transfer::resume(&state, &id).unwrap();
++        assert!(run(operation, transfer).await.is_err());
++        assert!(!dir.path().join("to").exists());
++        assert!(dir.path().join("from/c").exists());
++
++        fs::rename(dir.path().join("unplugged"), dir.path().join("to")).unwrap();
++        let (operation, transfer) = Transfer::resume(&state, &id).unwrap();
++        run(operation, transfer).await.unwrap();
++        assert_eq!(read(dir.path(), "c"), "content of c");
++    }
++
++    #[compio::test]
++    async fn new_copy_fills_the_journal_and_checks() {
++        let dir = tempdir().unwrap();
++        let (from, to) = (dir.path().join("big"), dir.path().join("to"));
++        fs::create_dir(&to).unwrap();
++        fs::write(&from, vec![7; SYNC_SIZE as usize + 5]).unwrap();
++        let operation = Operation::Copy {
++            paths: vec![from.clone()],
++            to: to.clone(),
++        };
++        for verify in [false, true] {
++            _ = fs::remove_file(to.join("big"));
++            let state = dir.path().join("state");
++            let transfer = Transfer::create(&state, &operation, verify)
++                .unwrap()
++                .unwrap();
++            let id = transfer.id();
++            run(operation.clone(), transfer).await.unwrap();
++            assert_eq!(fs::read(&from).unwrap(), fs::read(to.join("big")).unwrap());
++            let (_, transfer) = Transfer::resume(&state, &id).unwrap();
++            let file = &transfer.earlier.done[&from];
++            assert!(file.safe);
++            assert!(is_still_done(&from, file));
++            assert!(transfer.earlier.partial.is_empty());
++        }
++    }
++}

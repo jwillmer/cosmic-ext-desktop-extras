@@ -1,21 +1,61 @@
-# Files tab counts (taskbar add-on)
+# Files: tab counts, transfer queue, 7z archives
 
 Lets the [Taskbar](../taskbar/README.md) show what each COSMIC Files window holds: "2 tabs" when
 it has several tabs, or "14 items" for the folder you are looking at when it has one.
 
-COSMIC Files does not tell other programs about its tabs. This add-on installs a COSMIC Files with
-one small addition: it writes its window title, tab count and item count to a file the taskbar
-reads. Everything else is the normal COSMIC Files, built from System76's source at the version the
-patches were tested on.
+This add-on installs a patched COSMIC Files, built from System76's source at the version the patches
+were tested on. It also:
 
-The counts are only useful together with the Taskbar. The patched Files also gives folders
-their own icon (see [Folder icons](#folder-icons)).
+- copies and moves [one after the other](#transfer-queue) instead of all at once, continues them
+  after a crash or a restart, and can check every copy
+- opens, tests and creates [7z archives](#archives), and opens RAR and ISO files
+- gives folders [their own icon](#folder-icons)
+
+The counts need the Taskbar; everything else works without it.
 
 ## What the count means
 
 - "N tabs" when the window has more than one tab.
 - "M items" with one tab: the files and folders the window shows, hidden files only while "Show
   hidden files" is on, and the search results while a search runs.
+
+## Transfer queue
+
+Copies, moves to another drive, and packing or unpacking archives run one at a time. The next one
+starts when the one before it ends, also when they were started in different windows. Moves within
+the same drive take no time and never wait.
+
+Click **Details** below the progress bar, or open **Edit > History...**, to manage them:
+
+- See the current file, how much is done, the speed and the time left.
+- Pause, continue or cancel each one. Pausing one lets the next one start; the pause button below the
+  progress bar stops them all.
+- For a waiting one: start it now, run it next, or move it up or down.
+- Retry one that failed.
+
+**Many small files.** Within one copy or move, files up to 1 MB are copied 16 at a time, because for them
+most of the time goes into waiting for the drive or the server. 1,000 files of 8 KB to a network share
+took about 5 seconds instead of 29, and to an SSD under a second instead of 4.
+
+**Continue after a restart.** If the PC or Files stops in the middle of a copy or move, the next
+Files window asks whether to continue. Files that are complete are not copied again; the file that
+was cut off starts again from its beginning. The last 50 finished transfers stay in the list until
+you clear it.
+
+**Check copies (CRC).** Off by default. When on, Files reads every copy back from the drive and
+compares it with the original. A copy that differs is removed and the original is kept. This takes
+longer, because every file is read a second time.
+
+## Archives
+
+With 7-Zip installed (`sudo apt install 7zip`, for compressed RAR files also `7zip-rar`), the right-click
+menu can do more:
+
+- **Extract** also opens 7z (with split `.7z.001` files), RAR and ISO files.
+- **Test archive** reads an archive and names the files that are broken.
+- **Compress** offers `.7z` with a password, hidden file names, a compression level and a split size.
+
+Without 7-Zip these entries are missing and zip and tar work as before.
 
 ## Folder icons
 
@@ -65,7 +105,12 @@ icons are not affected either way.
 
 ## Settings
 
-None.
+Both are in **Edit > History...**:
+
+| Setting | Default | What it does |
+|---|---|---|
+| One transfer at a time | on | Off: transfers run at the same time, as in stock COSMIC Files |
+| Check copies (CRC) | off | Compares every copy with its original |
 
 ## Known limits
 
@@ -73,6 +118,13 @@ None.
 - Folder icons from `.directory` show in the file manager windows and their sidebar, not in the
   desktop icons (those are COSMIC's own). Folders on network shares (smb, sftp, nfs) keep the
   plain icon. After you add or edit a `.directory` file, reload the folder that lists it (F5).
+- Only copies and moves can continue after a restart, not packing and unpacking. A transfer you cancel
+  is not kept.
+- Closing the window while a transfer runs lets it finish. A paused one, or one that has a question, stops;
+  the next Files window asks whether to continue it.
+- Between windows, transfers take turns, but not always in the order you started them.
+- Transfers from windows that still run the old version do not wait for the new ones.
+- 7-Zip cannot tell a wrong password from a damaged archive, so Files says it may be either.
 - While a large folder is still loading, the count starts at 0 and climbs until the folder is loaded.
 - A COSMIC update needs no rebuild: it is always built from the tested version. `./install.sh --update`
   brings new releases, which move the patches to newer COSMIC versions.

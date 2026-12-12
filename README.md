@@ -63,6 +63,10 @@ Install: `./install.sh taskbar` · [More about the taskbar](taskbar/README.md)
 The taskbar shows "3 tabs" for COSMIC Terminal windows, and "2 tabs" or "14 items" for COSMIC Files
 windows.
 
+**Transfer queue in Files.** Copies and moves run one after the other, continue after a crash or a restart,
+and can be checked against the originals. Files also opens, tests and creates 7z archives
+([more](files-tabs/README.md#transfer-queue)).
+
 **Folder icons in Files.** The patched Files also shows a folder's own icon, set in a small
 `.directory` file inside the folder (as in KDE's Dolphin). It comes with a code folder icon for
 your projects folder.
@@ -253,7 +257,7 @@ known limits.
 |---|---|
 | [taskbar/README.md](taskbar/README.md) | Taskbar features and settings |
 | [terminal-tabs/README.md](terminal-tabs/README.md) | Terminal tab counts, copy on select |
-| [files-tabs/README.md](files-tabs/README.md) | Files tab counts and folder icons |
+| [files-tabs/README.md](files-tabs/README.md) | Files tab counts, transfer queue, 7z archives and folder icons |
 | [tray-colors/README.md](tray-colors/README.md) | Tray colors |
 | [text-editor/README.md](text-editor/README.md) | Text Editor |
 | [ws-keeper/README.md](ws-keeper/README.md) | Workspace Keeper |
