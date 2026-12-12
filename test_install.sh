@@ -221,7 +221,7 @@ t_non_pop_package_refused() {
 
 t_bootstrap_clones_and_reexecs() {
   # Run from a pipe, as with curl | bash: the stub git clone copies this repo into place.
-  printf '#!/bin/sh\nif [ "$1" = clone ]; then for a; do d="$a"; done; cp -r "%s" "$d"; mkdir -p "$d/.git"; fi\nexit 0\n' "$REPO" > "$T/bin/git"
+  printf '#!/bin/sh\nif [ "$1" = clone ]; then for a; do d="$a"; done; cp -r "%s" "$d"; [ -d "$d/.git" ] || rm -f "$d/.git"; mkdir -p "$d/.git"; fi\nexit 0\n' "$REPO" > "$T/bin/git"
   (cd "$T" && bash -s -- --list < "$REPO/install.sh") > "$T/out" 2>&1 || fail "bootstrap failed: $(cat "$T/out")"
   [[ -f "$HOME/.local/share/cosmic-desktop-extras/install.sh" ]] || fail "not cloned"
   grep -qF "Downloading cosmic-desktop-extras" "$T/out" || fail "no download note: $(cat "$T/out")"
@@ -231,7 +231,7 @@ t_bootstrap_clones_and_reexecs() {
 }
 
 t_bootstrap_dry_run_leaves_home_empty() {
-  printf '#!/bin/sh\nif [ "$1" = clone ]; then for a; do d="$a"; done; cp -r "%s" "$d"; mkdir -p "$d/.git"; fi\nexit 0\n' "$REPO" > "$T/bin/git"
+  printf '#!/bin/sh\nif [ "$1" = clone ]; then for a; do d="$a"; done; cp -r "%s" "$d"; [ -d "$d/.git" ] || rm -f "$d/.git"; mkdir -p "$d/.git"; fi\nexit 0\n' "$REPO" > "$T/bin/git"
   export TMPDIR="$T/tmp"; mkdir -p "$TMPDIR"
   (cd "$T" && bash -s -- --dry-run all < "$REPO/install.sh") > "$T/out" 2>&1 || fail "dry bootstrap failed: $(cat "$T/out")"
   grep -qF "would download cosmic-desktop-extras to $HOME/.local/share/cosmic-desktop-extras" "$T/out" || fail "no note: $(cat "$T/out")"
@@ -241,7 +241,7 @@ t_bootstrap_dry_run_leaves_home_empty() {
 }
 
 t_bootstrap_offline_pull_goes_on() {
-  printf '#!/bin/sh\nif [ "$1" = clone ]; then for a; do d="$a"; done; cp -r "%s" "$d"; mkdir -p "$d/.git"; fi\n[ "$3" = pull ] && exit 1\nexit 0\n' "$REPO" > "$T/bin/git"
+  printf '#!/bin/sh\nif [ "$1" = clone ]; then for a; do d="$a"; done; cp -r "%s" "$d"; [ -d "$d/.git" ] || rm -f "$d/.git"; mkdir -p "$d/.git"; fi\n[ "$3" = pull ] && exit 1\nexit 0\n' "$REPO" > "$T/bin/git"
   (cd "$T" && bash -s -- --list < "$REPO/install.sh") > /dev/null 2>&1 || fail "first bootstrap failed"
   (cd "$T" && bash -s -- --list < "$REPO/install.sh") > "$T/out" 2>&1 || fail "offline bootstrap stopped: $(cat "$T/out")"
   grep -qF "going on with the copy that is there" "$T/out" || fail "no offline note: $(cat "$T/out")"
