@@ -1,0 +1,1272 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Sat, 12 Dec 2026 23:20:02 +0100
+Subject: [PATCH 12/12] Say what failed in plain words, and keep lists short
+ with many files
+
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index ec9aeb6..4a7d33e 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -261,6 +261,32 @@ verify-failed = Die Kopie „{ $name }“ weicht vom Original ab. Die Kopie wurd
+ transfer-size = { $done } von { $total }
+ transfer-speed = { $speed }/s
+ transfer-left = noch { $time }
++quoted-name = „{ $name }“
++name-and-more = „{ $name }“ und { $more } weitere
++and-more = und { $more } weitere
++title-copy = { $names } nach „{ $to }“ kopieren
++title-move = { $names } nach „{ $to }“ verschieben
++failed-title = { $count ->
++        [one] Das hat nicht funktioniert
++        *[other] { $count } Aktionen haben nicht funktioniert
++    }
++failed-copy = { $names } konnte nicht nach „{ $to }“ kopiert werden
++failed-move = { $names } konnte nicht nach „{ $to }“ verschoben werden
++failed-extract = { $names } konnte nicht entpackt werden
++failed-compress = „{ $name }“ konnte nicht erstellt werden
++failed-test = { $names } hat die Prüfung nicht bestanden
++file-failed = „{ $name }“: { $reason }
++reason-full = Das Laufwerk ist voll.
++reason-quota = Das Speicherlimit dieses Kontos ist erreicht.
++reason-permission = Dafür fehlt die Berechtigung.
++reason-read-only = Das Laufwerk oder der Ordner ist schreibgeschützt.
++reason-not-found = Ist nicht mehr vorhanden.
++reason-exists = Es gibt bereits etwas mit diesem Namen.
++reason-too-large = Die Datei ist zu groß für dieses Laufwerk. FAT32 erlaubt höchstens 4 GB pro Datei.
++reason-name = Das Laufwerk erlaubt diesen Namen nicht.
++reason-connection = Die Verbindung zum Laufwerk oder zur Netzwerkfreigabe wurde unterbrochen.
++reason-io = Das Laufwerk meldet einen Lese- oder Schreibfehler.
++transfer-files = { $done } von { $total } Dateien
+ transfer-checking = { $name } wird geprüft
+ transfers-waiting = { $count } wartend
+ one-at-a-time = Nur eine Übertragung gleichzeitig
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index bef9089..ac43b24 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -255,6 +255,32 @@ verify-failed = The copy "{$name}" differs from the original. The copy was remov
+ transfer-size = {$done} of {$total}
+ transfer-speed = {$speed}/s
+ transfer-left = {$time} left
++quoted-name = "{$name}"
++name-and-more = "{$name}" and {$more} more
++and-more = and {$more} more
++title-copy = Copy {$names} to "{$to}"
++title-move = Move {$names} to "{$to}"
++failed-title = {$count ->
++        [one] This did not work
++        *[other] {$count} actions did not work
++    }
++failed-copy = Could not copy {$names} to "{$to}"
++failed-move = Could not move {$names} to "{$to}"
++failed-extract = Could not extract {$names}
++failed-compress = Could not create "{$name}"
++failed-test = {$names} did not pass the test
++file-failed = "{$name}": {$reason}
++reason-full = The drive is full.
++reason-quota = The storage limit of this account is reached.
++reason-permission = You do not have permission for this.
++reason-read-only = The drive or folder is read-only.
++reason-not-found = It is no longer there.
++reason-exists = There is already something with this name.
++reason-too-large = The file is too large for this drive. FAT32 drives take up to 4 GB per file.
++reason-name = The drive does not allow this name.
++reason-connection = The connection to the drive or network share was lost.
++reason-io = The drive reported a read or write error.
++transfer-files = {$done} of {$total} files
+ transfer-checking = Checking {$name}
+ transfers-waiting = {$count} waiting
+ one-at-a-time = One transfer at a time
+diff --git a/src/app.rs b/src/app.rs
+index f627641..14a44f2 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -83,7 +83,7 @@ use crate::spawn_detached::spawn_detached;
+ use crate::tab::{self, HOVER_DURATION, HeadingOptions, SORT_OPTION_FALLBACK, Tab};
+ use crate::trash::{Trash, TrashExt};
+ use crate::zoom::{zoom_in_view, zoom_out_view, zoom_to_default};
+-use crate::{FxOrderMap, context_action, fl, home_dir, menu, mime_icon};
++use crate::{FxOrderMap, context_action, fl, home_dir, menu, mime_icon, operation_list};
+ 
+ static PERMANENT_DELETE_BUTTON_ID: LazyLock<widget::Id> =
+     LazyLock::new(|| widget::Id::new("permanent-delete-button"));
+@@ -664,6 +664,17 @@ impl DialogPages {
+         task
+     }
+ 
++    /// Failures that were not answered yet share one dialog, however many there are.
++    pub fn push_failed(&mut self, mut failed: Vec<u64>) -> Task<Message> {
++        for page in &mut self.pages {
++            if let DialogPage::FailedOperations(ids) = page {
++                ids.append(&mut failed);
++                return Task::none();
++            }
++        }
++        self.push_back(DialogPage::FailedOperations(failed))
++    }
++
+     pub fn push_front(&mut self, page: DialogPage) -> Task<Message> {
+         let task = if self.pages.is_empty() {
+             Task::done(cosmic::Action::App(Message::DesktopDialogs(true)))
+@@ -1604,10 +1615,7 @@ impl App {
+         }
+         self.start_next_operation();
+         if !failed.is_empty() {
+-            tasks.push(
+-                self.dialog_pages
+-                    .push_back(DialogPage::FailedOperations(failed)),
+-            );
++            tasks.push(self.dialog_pages.push_failed(failed));
+             tasks.push(widget::text_input::focus(self.dialog_text_input.clone()));
+         }
+ 
+@@ -2198,6 +2206,34 @@ impl App {
+             .into()
+     }
+ 
++    /// Says what did not work and why, and offers to try again. `None` if nothing of it is left.
++    fn failed_dialog(&self, ids: &[u64]) -> Option<widget::Dialog<'_, Message>> {
++        let failed: Vec<_> = ids
++            .iter()
++            .filter_map(|id| self.failed_operations.get(id))
++            .collect();
++        if failed.is_empty() {
++            return None;
++        }
++        Some(
++            widget::dialog()
++                .title(fl!("failed-title", count = failed.len()))
++                .control(operation_list::dialog_list(
++                    failed.len(),
++                    failed
++                        .iter()
++                        .map(|(op, _, err)| operation_list::failure(op.failed_title(), err)),
++                ))
++                .icon(icon::from_name("dialog-error").size(64))
++                .primary_action(
++                    widget::button::suggested(fl!("retry")).on_press(Message::DialogComplete),
++                )
++                .secondary_action(
++                    widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
++                ),
++        )
++    }
++
+     fn edit_history(&self) -> Element<'_, Message> {
+         let cosmic_theme::Spacing {
+             space_m, space_xxs, ..
+@@ -2240,7 +2276,7 @@ impl App {
+                 .keys()
+                 .filter(|id| !waiting.contains(id))
+                 .chain(waiting);
+-            for id in order {
++            for id in order.take(operation_list::IN_SECTION) {
+                 let Some((op, controller)) = self.pending_operations.get(id) else {
+                     continue;
+                 };
+@@ -2252,8 +2288,7 @@ impl App {
+                 );
+                 if self.operation_queue.is_waiting(*id) {
+                     section = section.add(widget::column::with_children([
+-                        widget::text::body(op.pending_text(progress, ControllerState::Waiting))
+-                            .into(),
++                        operation_list::pending(op, progress, ControllerState::Waiting),
+                         widget::row::with_children([
+                             button(
+                                 "media-playback-start-symbolic",
+@@ -2310,7 +2345,7 @@ impl App {
+                     ])
+                     .align_y(Alignment::Center)
+                     .into(),
+-                    widget::text::body(op.pending_text(progress, controller.state())).into(),
++                    operation_list::pending(op, progress, controller.state()),
+                 ];
+                 if let Some(view) = controller.meter(|meter| meter.view()) {
+                     if let Some(name) = view.file {
+@@ -2321,11 +2356,18 @@ impl App {
+                         };
+                         column.push(widget::text::caption(text).into());
+                     }
+-                    let mut parts = vec![fl!(
++                    let mut amount = fl!(
+                         "transfer-size",
+                         done = crate::format_size(view.done),
+                         total = crate::format_size(view.total)
+-                    )];
++                    );
++                    if view.files > 1 {
++                        let files =
++                            fl!("transfer-files", done = view.files_done, total = view.files);
++                        amount = format!("{files} · {amount}");
++                    }
++                    column.push(widget::text::caption(amount).into());
++                    let mut parts = Vec::new();
+                     if !controller.is_paused() {
+                         parts.extend(
+                             view.per_second.map(|speed| {
+@@ -2337,26 +2379,31 @@ impl App {
+                                 .map(|left| fl!("transfer-left", time = format_left(left))),
+                         );
+                     }
+-                    column.push(widget::text::caption(parts.join(" · ")).into());
++                    if !parts.is_empty() {
++                        column.push(widget::text::caption(parts.join(" · ")).into());
++                    }
+                 }
+                 section = section.add(widget::column::with_children(column).spacing(space_xxs));
+             }
++            if let Some(more) =
++                operation_list::more(self.pending_operations.len(), operation_list::IN_SECTION)
++            {
++                section = section.add(widget::text::body(more));
++            }
+             children.push(section.into());
+         }
+ 
+-        let mut interrupted = self
++        let interrupted: Vec<_> = self
+             .saved_transfers
+             .iter()
+             .filter(|saved| saved.state != RecordState::Done)
+-            .peekable();
+-        if interrupted.peek().is_some() {
++            .collect();
++        if !interrupted.is_empty() {
+             let mut section = widget::settings::section().title(fl!("interrupted"));
+-            for saved in interrupted {
++            for saved in interrupted.iter().take(operation_list::IN_SECTION) {
+                 section = section.add(
+                     widget::row::with_children([
+-                        widget::text::body(saved.operation.summary())
+-                            .width(Length::Fill)
+-                            .into(),
++                        operation_list::title(saved.operation.title().unwrap_or_default()).into(),
+                         button(
+                             "media-playback-start-symbolic",
+                             fl!("continue-transfer"),
+@@ -2373,22 +2420,24 @@ impl App {
+                     .align_y(Alignment::Center),
+                 );
+             }
++            if let Some(more) = operation_list::more(interrupted.len(), operation_list::IN_SECTION)
++            {
++                section = section.add(widget::text::body(more));
++            }
+             children.push(section.into());
+         }
+ 
+         if !self.failed_operations.is_empty() {
+             let mut section = widget::settings::section().title(fl!("failed"));
+-            for (id, (op, controller, error)) in self.failed_operations.iter().rev() {
+-                let progress = controller.progress();
++            for (id, (op, _, error)) in self
++                .failed_operations
++                .iter()
++                .rev()
++                .take(operation_list::IN_SECTION)
++            {
+                 section = section.add(
+                     widget::row::with_children([
+-                        widget::column::with_children([
+-                            widget::text::body(op.pending_text(progress, controller.state()))
+-                                .into(),
+-                            widget::text::body(error).into(),
+-                        ])
+-                        .width(Length::Fill)
+-                        .into(),
++                        operation_list::failure(op.failed_title(), error),
+                         button(
+                             "view-refresh-symbolic",
+                             fl!("retry"),
+@@ -2399,14 +2448,29 @@ impl App {
+                     .align_y(Alignment::Center),
+                 );
+             }
++            if let Some(more) =
++                operation_list::more(self.failed_operations.len(), operation_list::IN_SECTION)
++            {
++                section = section.add(widget::text::body(more));
++            }
+             children.push(section.into());
+         }
+ 
+         if !self.complete_operations.is_empty() {
+             let mut section = widget::settings::section().title(fl!("complete"));
+-            for op in self.complete_operations.values().rev() {
++            for op in self
++                .complete_operations
++                .values()
++                .rev()
++                .take(operation_list::IN_SECTION)
++            {
+                 section = section.add(widget::text::body(op.completed_text()));
+             }
++            if let Some(more) =
++                operation_list::more(self.complete_operations.len(), operation_list::IN_SECTION)
++            {
++                section = section.add(widget::text::body(more));
++            }
+             children.push(section.into());
+         }
+ 
+@@ -6041,36 +6105,22 @@ impl Application for App {
+                 .secondary_action(
+                     widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
+                 ),
+-            DialogPage::FailedOperation(id) => {
+-                //TODO: try next dialog page (making sure index is used by Dialog messages)?
+-                let (operation, _, err) = self.failed_operations.get(id)?;
+-
+-                //TODO: nice description of error
+-                widget::dialog()
+-                    .title("Failed operation")
+-                    .body(operation.failed_text(err))
+-                    .icon(icon::from_name("dialog-error").size(64))
+-                    .primary_action(
+-                        widget::button::suggested(fl!("retry")).on_press(Message::DialogComplete),
+-                    )
+-                    .secondary_action(
+-                        widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
+-                    )
+-            }
++            //TODO: try next dialog page (making sure index is used by Dialog messages)?
++            DialogPage::FailedOperation(id) => self.failed_dialog(std::slice::from_ref(id))?,
+             DialogPage::InterruptedTransfers(ids) => {
+-                let names: Vec<String> = self
++                let ids: FxHashSet<&String> = ids.iter().collect();
++                let count = ids.len();
++                let names = self
+                     .saved_transfers
+                     .iter()
+-                    .filter(|saved| ids.contains(&saved.id))
+-                    .map(|saved| saved.operation.summary())
+-                    .collect();
++                    .filter(move |saved| ids.contains(&saved.id))
++                    .map(|saved| {
++                        operation_list::title(saved.operation.title().unwrap_or_default()).into()
++                    });
+                 widget::dialog()
+                     .title(fl!("interrupted-title"))
+-                    .body(format!(
+-                        "{}\n\n{}",
+-                        names.join("\n"),
+-                        fl!("interrupted-body")
+-                    ))
++                    .body(fl!("interrupted-body"))
++                    .control(operation_list::dialog_list(count, names))
+                     .icon(icon::from_name("dialog-question").size(64))
+                     .primary_action(
+                         widget::button::suggested(fl!("continue-transfer"))
+@@ -6080,27 +6130,7 @@ impl Application for App {
+                         widget::button::standard(fl!("later")).on_press(Message::DialogCancel),
+                     )
+             }
+-            DialogPage::FailedOperations(ids) => {
+-                let errors: Vec<String> = ids
+-                    .iter()
+-                    .filter_map(|id| match self.failed_operations.get(id) {
+-                        Some((operation, _, err)) => Some(operation.failed_text(err)),
+-                        _ => None,
+-                    })
+-                    .collect();
+-
+-                //TODO: nice description of error
+-                widget::dialog()
+-                    .title("Failed operations")
+-                    .body(errors.join("\n\n"))
+-                    .icon(icon::from_name("dialog-error").size(64))
+-                    .primary_action(
+-                        widget::button::suggested(fl!("retry")).on_press(Message::DialogComplete),
+-                    )
+-                    .secondary_action(
+-                        widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
+-                    )
+-            }
++            DialogPage::FailedOperations(ids) => self.failed_dialog(ids)?,
+             DialogPage::ExtractPassword { id, password } => {
+                 let failed = self.failed_operations.get(id).map(|(op, ..)| op);
+                 let mut dialog = widget::dialog().title(fl!("extract-password-required"));
+@@ -7487,6 +7517,29 @@ fn is_paused(pending: &BTreeMap<u64, (Operation, Controller)>) -> impl Fn(u64) -
+ // Utilities to build a temporary file hierarchy for tests.
+ //
+ // Ideally, tests would use the cap-std crate which limits path traversal.
++#[cfg(test)]
++mod dialog_tests {
++    use super::*;
++
++    #[test]
++    fn failures_share_one_dialog() {
++        let mut pages = DialogPages::new();
++        let _ = pages.push_back(DialogPage::EmptyTrash);
++        for id in 0..300 {
++            let _ = pages.push_failed(vec![id]);
++        }
++        assert_eq!(pages.pages.len(), 2);
++        assert!(matches!(
++            &pages.pages[1],
++            DialogPage::FailedOperations(ids) if *ids == (0..300).collect::<Vec<_>>()
++        ));
++        let _ = pages.pop_front();
++        let _ = pages.pop_front();
++        let _ = pages.push_failed(vec![7]);
++        assert_eq!(pages.pages.len(), 1);
++    }
++}
++
+ #[cfg(test)]
+ pub(crate) mod test_utils {
+     use std::cmp::Ordering;
+diff --git a/src/lib.rs b/src/lib.rs
+index 37b7ab6..67f6807 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -34,6 +34,7 @@ pub mod mime_icon;
+ mod mounter;
+ mod mouse_area;
+ pub mod operation;
++mod operation_list;
+ pub mod scan;
+ mod sevenzip;
+ mod spawn_detached;
+diff --git a/src/operation/mod.rs b/src/operation/mod.rs
+index 33856ba..4cf677c 100644
+--- a/src/operation/mod.rs
++++ b/src/operation/mod.rs
+@@ -1,6 +1,5 @@
+ use cosmic::iced::futures::channel::mpsc::Sender;
+ use cosmic::iced::futures::{self, SinkExt, StreamExt, stream};
+-use std::borrow::Cow;
+ use std::fmt::{self, Display, Formatter};
+ use std::fs;
+ use std::io::{self, Read, Write};
+@@ -35,6 +34,7 @@ pub mod reader;
+ use self::recursive::{Context, Method, OpFlow};
+ pub mod recursive;
+ mod small;
++pub mod words;
+ 
+ async fn handle_replace(
+     msg_tx: Arc<TokioMutex<Sender<Message>>>,
+@@ -126,7 +126,7 @@ async fn copy_or_move(
+         if earlier_pairs.is_some() && !to.is_dir() {
+             // Most likely a drive or network share that is not connected
+             return Err(OperationError::from_err(
+-                fl!("transfer-folder-missing", path = to.display().to_string()),
++                fl!("transfer-folder-missing", path = words::shown_path(&to)),
+                 &controller,
+             ));
+         }
+@@ -294,12 +294,12 @@ pub struct SyncError(pub Box<[(io::Error, PathBuf)]>);
+ 
+ impl Display for SyncError {
+     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+-        writeln!(f, "failed to sync files to disk\n")?;
+-        for (e, path) in &self.0 {
+-            writeln!(f, "{e}: {path:?}")?;
+-        }
+-
+-        Ok(())
++        let lines: Vec<_> = self
++            .0
++            .iter()
++            .map(|(err, path)| words::file_failed(path, err))
++            .collect();
++        f.write_str(&words::short_text(&lines.join("\n")))
+     }
+ }
+ 
+@@ -373,36 +373,16 @@ pub fn copy_unique_path(from: &Path, to: &Path) -> PathBuf {
+     to
+ }
+ 
+-fn file_name(path: &Path) -> Cow<'_, str> {
+-    path.file_name()
+-        .map_or_else(|| fl!("unknown-folder").into(), |x| x.to_string_lossy())
++fn parent_name(path: &Path) -> String {
++    path.parent()
++        .filter(|parent| parent.file_name().is_some())
++        .map_or_else(|| fl!("unknown-folder"), words::shown_name)
+ }
+ 
+-fn parent_name(path: &Path) -> Cow<'_, str> {
+-    let Some(parent) = path.parent() else {
+-        return fl!("unknown-folder").into();
+-    };
+-
+-    file_name(parent)
+-}
+-
+-fn paths_parent_name(paths: &[PathBuf]) -> Cow<'_, str> {
+-    let Some(first_path) = paths.first() else {
+-        return fl!("unknown-folder").into();
+-    };
+-
+-    let Some(parent) = first_path.parent() else {
+-        return fl!("unknown-folder").into();
+-    };
+-
+-    for path in paths {
+-        //TODO: is it possible to have different parents, and what should be returned?
+-        if path.parent() != Some(parent) {
+-            return fl!("unknown-folder").into();
+-        }
+-    }
+-
+-    file_name(parent)
++fn paths_parent_name(paths: &[PathBuf]) -> String {
++    words::common_parent(paths)
++        .filter(|parent| parent.file_name().is_some())
++        .map_or_else(|| fl!("unknown-folder"), words::shown_name)
+ }
+ 
+ #[derive(Clone, Debug, Default)]
+@@ -546,28 +526,32 @@ impl std::fmt::Display for OperationError {
+ }
+ 
+ impl Operation {
+-    pub fn pending_text(&self, ratio: f32, state: ControllerState) -> String {
++    pub fn progress_text(ratio: f32, state: ControllerState) -> String {
+         let percent = (ratio * 100.0) as i32;
+-        let progress = || match state {
++        match state {
+             ControllerState::Running => fl!("progress", percent = percent),
+             ControllerState::Paused => fl!("progress-paused", percent = percent),
+             ControllerState::Cancelled => fl!("progress-cancelled", percent = percent),
+             ControllerState::Failed => fl!("progress-failed", percent = percent),
+             ControllerState::Waiting => fl!("progress-waiting"),
+-        };
++        }
++    }
++
++    pub fn pending_text(&self, ratio: f32, state: ControllerState) -> String {
++        let progress = || Self::progress_text(ratio, state);
+         match self {
+             Self::Compress { paths, to, .. } => fl!(
+                 "compressing",
+                 items = paths.len(),
+                 from = paths_parent_name(paths),
+-                to = file_name(to),
++                to = words::shown_name(to),
+                 progress = progress()
+             ),
+             Self::Copy { paths, to } => fl!(
+                 "copying",
+                 items = paths.len(),
+                 from = paths_parent_name(paths),
+-                to = file_name(to),
++                to = words::shown_name(to),
+                 progress = progress()
+             ),
+             Self::Delete { paths } => fl!(
+@@ -589,64 +573,97 @@ impl Operation {
+                 "extracting",
+                 items = paths.len(),
+                 from = paths_parent_name(paths),
+-                to = file_name(to),
++                to = words::shown_name(to),
+                 progress = progress()
+             ),
+             Self::Move { paths, to, .. } => fl!(
+                 "moving",
+                 items = paths.len(),
+                 from = paths_parent_name(paths),
+-                to = file_name(to),
++                to = words::shown_name(to),
+                 progress = progress()
+             ),
+             Self::NewFile { path } => fl!(
+                 "creating",
+-                name = file_name(path),
++                name = words::shown_name(path),
+                 parent = parent_name(path)
+             ),
+             Self::NewFolder { path } => fl!(
+                 "creating",
+-                name = file_name(path),
++                name = words::shown_name(path),
+                 parent = parent_name(path)
+             ),
+             Self::PermanentlyDelete { paths } => fl!("permanently-deleting", items = paths.len()),
+             Self::Rename { from, to } => {
+-                fl!("renaming", from = file_name(from), to = file_name(to))
++                fl!(
++                    "renaming",
++                    from = words::shown_name(from),
++                    to = words::shown_name(to)
++                )
+             }
+             Self::RemoveFromRecents { paths } => fl!("removing-from-recents", items = paths.len()),
+             Self::Restore { items } => fl!("restoring", items = items.len(), progress = progress()),
+             Self::SetExecutableAndLaunch { path } => {
+-                fl!("setting-executable-and-launching", name = file_name(path))
++                fl!(
++                    "setting-executable-and-launching",
++                    name = words::shown_name(path)
++                )
+             }
+             Self::SetPermissions { path, mode } => {
+                 fl!(
+                     "setting-permissions",
+-                    name = file_name(path),
++                    name = words::shown_name(path),
+                     mode = format!("{:#03o}", mode)
+                 )
+             }
+             Self::TestArchive { paths, .. } => fl!(
+                 "testing-archive",
+                 items = paths.len(),
+-                name = paths.first().map_or("".into(), |path| file_name(path)),
++                name = paths
++                    .first()
++                    .map_or("".into(), |path| words::shown_name(path)),
+                 progress = progress()
+             ),
+         }
+     }
+ 
+     /// One line without progress: what goes where.
+-    pub fn summary(&self) -> String {
++    /// Which files go where, for a copy or a move.
++    pub fn title(&self) -> Option<String> {
+         match self {
+-            Self::Copy { paths, to } | Self::Move { paths, to, .. } => {
+-                let name = paths.first().map_or("".into(), |path| file_name(path));
+-                let more = if paths.len() > 1 {
+-                    format!(" (+{})", paths.len() - 1)
+-                } else {
+-                    String::new()
+-                };
+-                format!("{name}{more} → {}", to.display())
++            Self::Copy { paths, to } => Some(fl!(
++                "title-copy",
++                names = words::names(paths),
++                to = words::shown_name(to)
++            )),
++            Self::Move { paths, to, .. } => Some(fl!(
++                "title-move",
++                names = words::names(paths),
++                to = words::shown_name(to)
++            )),
++            _ => None,
++        }
++    }
++
++    /// What did not work, without the reason.
++    pub fn failed_title(&self) -> String {
++        match self {
++            Self::Copy { paths, to } => fl!(
++                "failed-copy",
++                names = words::names(paths),
++                to = words::shown_name(to)
++            ),
++            Self::Move { paths, to, .. } => fl!(
++                "failed-move",
++                names = words::names(paths),
++                to = words::shown_name(to)
++            ),
++            Self::Extract { paths, .. } => {
++                fl!("failed-extract", names = words::names(paths))
+             }
+-            _ => self.completed_text(),
++            Self::Compress { to, .. } => fl!("failed-compress", name = words::shown_name(to)),
++            Self::TestArchive { paths, .. } => fl!("failed-test", names = words::names(paths)),
++            _ => self.pending_text(0.0, ControllerState::Failed),
+         }
+     }
+ 
+@@ -656,13 +673,13 @@ impl Operation {
+                 "compressed",
+                 items = paths.len(),
+                 from = paths_parent_name(paths),
+-                to = file_name(to)
++                to = words::shown_name(to)
+             ),
+             Self::Copy { paths, to } => fl!(
+                 "copied",
+                 items = paths.len(),
+                 from = paths_parent_name(paths),
+-                to = file_name(to)
++                to = words::shown_name(to)
+             ),
+             Self::Delete { paths } => fl!(
+                 "moved",
+@@ -680,66 +697,55 @@ impl Operation {
+                 "extracted",
+                 items = paths.len(),
+                 from = paths_parent_name(paths),
+-                to = file_name(to)
++                to = words::shown_name(to)
+             ),
+             Self::Move { paths, to, .. } => fl!(
+                 "moved",
+                 items = paths.len(),
+                 from = paths_parent_name(paths),
+-                to = file_name(to)
++                to = words::shown_name(to)
+             ),
+             Self::NewFile { path } => fl!(
+                 "created",
+-                name = file_name(path),
++                name = words::shown_name(path),
+                 parent = parent_name(path)
+             ),
+             Self::NewFolder { path } => fl!(
+                 "created",
+-                name = file_name(path),
++                name = words::shown_name(path),
+                 parent = parent_name(path)
+             ),
+             Self::PermanentlyDelete { paths } => fl!("permanently-deleted", items = paths.len()),
+             Self::RemoveFromRecents { paths } => fl!("removed-from-recents", items = paths.len()),
+-            Self::Rename { from, to } => fl!("renamed", from = file_name(from), to = file_name(to)),
++            Self::Rename { from, to } => fl!(
++                "renamed",
++                from = words::shown_name(from),
++                to = words::shown_name(to)
++            ),
+             Self::Restore { items } => fl!("restored", items = items.len()),
+             Self::SetExecutableAndLaunch { path } => {
+-                fl!("set-executable-and-launched", name = file_name(path))
++                fl!(
++                    "set-executable-and-launched",
++                    name = words::shown_name(path)
++                )
+             }
+             Self::SetPermissions { path, mode } => {
+                 fl!(
+                     "set-permissions",
+-                    name = file_name(path),
++                    name = words::shown_name(path),
+                     mode = format!("{:#03o}", mode)
+                 )
+             }
+             Self::TestArchive { paths, .. } => fl!(
+                 "tested-archive",
+                 items = paths.len(),
+-                name = paths.first().map_or("".into(), |path| file_name(path))
++                name = paths
++                    .first()
++                    .map_or("".into(), |path| words::shown_name(path))
+             ),
+         }
+     }
+ 
+-    /// The message for an operation that failed.
+-    pub fn failed_text(&self, err: &str) -> String {
+-        match self {
+-            // The error says everything there is to know.
+-            Self::TestArchive { .. }
+-            | Self::Compress {
+-                archive_type: ArchiveType::SevenZip(_),
+-                ..
+-            } => err.to_string(),
+-            Self::Extract { paths, .. }
+-                if paths
+-                    .iter()
+-                    .any(|path| crate::sevenzip::archive_stem(&file_name(path)).is_some()) =>
+-            {
+-                err.to_string()
+-            }
+-            _ => format!("{self:#?}\n{err}"),
+-        }
+-    }
+-
+     /// Whether this archive operation was started with a password.
+     pub fn had_password(&self) -> bool {
+         matches!(
+diff --git a/src/operation/recursive.rs b/src/operation/recursive.rs
+index 558fc87..30560bf 100644
+--- a/src/operation/recursive.rs
++++ b/src/operation/recursive.rs
+@@ -3,7 +3,7 @@
+ 
+ use super::small::{self, Disks, SmallCopy};
+ use super::transfer::{self, DoneFile};
+-use super::{Controller, OperationSelection, ReplaceResult, copy_unique_path};
++use super::{Controller, OperationSelection, ReplaceResult, copy_unique_path, words};
+ use crate::fl;
+ use crate::operation::{OperationError, sync_to_disk};
+ use anyhow::Context as AnyhowContext;
+@@ -245,7 +245,7 @@ impl Context {
+                 return Err(OperationError::from_err(
+                     fl!(
+                         "transfer-source-missing",
+-                        path = from_parent.display().to_string()
++                        path = words::shown_path(&from_parent)
+                     ),
+                     &self.controller,
+                 ));
+@@ -260,11 +260,7 @@ impl Context {
+ 
+                 let entry = entry.map_err(|err| {
+                     OperationError::from_err(
+-                        format!(
+-                            "failed to walk directory {}: {}",
+-                            from_parent.display(),
+-                            err
+-                        ),
++                        words::file_failed(err.path().unwrap_or(&from_parent), &err),
+                         &self.controller,
+                     )
+                 })?;
+@@ -353,8 +349,12 @@ impl Context {
+         self.remaining_conflicts = conflicts;
+ 
+         let verify = self.controller.verify();
++        let total_files = ops
++            .iter()
++            .filter(|op| matches!(op.kind, OpKind::Copy | OpKind::Move { .. }))
++            .count() as u64;
+         self.controller
+-            .meter(|meter| meter.set_total(total_bytes, verify));
++            .meter(|meter| meter.set_total(total_bytes, total_files, verify));
+ 
+         let mut cleaning_up = false;
+         let total_ops = ops.len();
+@@ -397,14 +397,14 @@ impl Context {
+             };
+             (self.on_progress)(op, &progress);
+             let result = op.run(self, progress).await.map_err(|err| {
++                log::warn!(
++                    "failed to {:?} {} to {}: {err}",
++                    op.kind,
++                    op.from.display(),
++                    op.to.display()
++                );
+                 OperationError::from_err(
+-                    format!(
+-                        "failed to {:?} {} to {}: {}",
+-                        op.kind,
+-                        op.from.display(),
+-                        op.to.display(),
+-                        err
+-                    ),
++                    words::file_failed(&op.from, err.as_ref()),
+                     &self.controller,
+                 )
+             })?;
+@@ -458,9 +458,7 @@ impl Context {
+         })
+         .await
+         .map_err(|_| OperationError::from_err("failed to flush", &self.controller))?
+-        .map_err(|err| {
+-            OperationError::from_err(format!("failed to write to disk: {err}"), &self.controller)
+-        })?;
++        .map_err(|err| OperationError::from_err(words::io_reason(&err), &self.controller))?;
+         sync_dirs(rest, &self.controller).await
+     }
+ 
+diff --git a/src/operation/transfer.rs b/src/operation/transfer.rs
+index 6ac5a03..35dd7f5 100644
+--- a/src/operation/transfer.rs
++++ b/src/operation/transfer.rs
+@@ -35,6 +35,8 @@ const SPEED_GAP: Duration = Duration::from_secs(3);
+ #[derive(Debug, Default)]
+ pub struct Meter {
+     total: u64,
++    files: u64,
++    files_done: u64,
+     verify: bool,
+     /// Work of finished files; a verified file counts twice (copy and check).
+     finished: u64,
+@@ -52,6 +54,8 @@ pub struct Meter {
+ pub struct MeterView {
+     pub done: u64,
+     pub total: u64,
++    pub files: u64,
++    pub files_done: u64,
+     pub per_second: Option<u64>,
+     pub left: Option<Duration>,
+     pub file: Option<String>,
+@@ -63,9 +67,10 @@ impl Meter {
+         if self.verify { 2 } else { 1 }
+     }
+ 
+-    pub fn set_total(&mut self, total: u64, verify: bool) {
++    pub fn set_total(&mut self, total: u64, files: u64, verify: bool) {
+         *self = Self {
+             total,
++            files,
+             verify,
+             ..Self::default()
+         };
+@@ -95,6 +100,7 @@ impl Meter {
+     pub fn finish_file(&mut self, size: u64, worked: bool) {
+         let work = size * self.factor();
+         self.finished += work;
++        self.files_done += 1;
+         if !worked {
+             self.skipped += work;
+         }
+@@ -139,13 +145,14 @@ impl Meter {
+         Some(MeterView {
+             done: work / self.factor(),
+             total: self.total,
++            files: self.files,
++            files_done: self.files_done,
+             per_second,
+             left: per_second.map(|speed| Duration::from_secs((total - work) / speed)),
+             file: self
+                 .file
+                 .as_ref()
+-                .and_then(|path| path.file_name())
+-                .map(|name| name.to_string_lossy().into_owned()),
++                .map(|path| super::words::shown_name(path)),
+             checking: self.checking,
+         })
+     }
+@@ -1013,7 +1020,7 @@ mod tests {
+         let at = |s: u64| start + Duration::from_secs(s);
+         let mut meter = Meter::default();
+         assert_eq!(meter.view(), None);
+-        meter.set_total(1000, false);
++        meter.set_total(1000, 2, false);
+         meter.start_file(Path::new("/a/film"));
+         meter.copied(0, at(0));
+         meter.copied(100, at(1));
+@@ -1033,7 +1040,7 @@ mod tests {
+     fn meter_counts_check_and_ignores_skipped_files_for_speed() {
+         let start = Instant::now();
+         let mut meter = Meter::default();
+-        meter.set_total(300, true);
++        meter.set_total(300, 2, true);
+         meter.finish_file(100, false);
+         meter.copied(0, start);
+         meter.copied(100, start + Duration::from_secs(1));
+diff --git a/src/operation/words.rs b/src/operation/words.rs
+new file mode 100644
+index 0000000..867f965
+--- /dev/null
++++ b/src/operation/words.rs
+@@ -0,0 +1,223 @@
++//! Short texts about operations: names, lists of names and reasons that stay readable whatever the
++//! number of files, the length of a name or the error behind it.
++
++use std::borrow::Cow;
++use std::error::Error;
++use std::io;
++use std::os::unix::ffi::OsStrExt;
++use std::path::{Path, PathBuf};
++
++use crate::fl;
++
++/// Characters of a name that are shown.
++const NAME_LENGTH: usize = 60;
++/// Characters of a path that are shown.
++const PATH_LENGTH: usize = 100;
++/// Lines of an error that are shown.
++const LINES: usize = 10;
++/// Characters of one of these lines.
++const LINE_LENGTH: usize = 300;
++
++/// Cuts the middle out of a long name, so that the beginning and the file extension stay.
++fn cut_middle(text: &str, length: usize) -> Cow<'_, str> {
++    let count = text.chars().count();
++    if count <= length {
++        return text.into();
++    }
++    let tail = length / 3;
++    let head = length - tail - 1;
++    let start: String = text.chars().take(head).collect();
++    let end: String = text.chars().skip(count - tail).collect();
++    format!("{start}…{end}").into()
++}
++
++/// The name of a file for a text, on one line.
++pub fn shown_name(path: &Path) -> String {
++    let name = path.file_name().unwrap_or(path.as_os_str());
++    let name = name.to_string_lossy().replace(char::is_control, "\u{fffd}");
++    cut_middle(&name, NAME_LENGTH).into_owned()
++}
++
++/// A whole path for a text, for messages that tell which drive or folder is meant.
++pub fn shown_path(path: &Path) -> String {
++    let path = path.to_string_lossy().replace(char::is_control, "\u{fffd}");
++    cut_middle(&path, PATH_LENGTH).into_owned()
++}
++
++/// `"film.mkv"` or `"film.mkv" and 12 more`.
++pub fn names(paths: &[PathBuf]) -> String {
++    let Some(first) = paths.first() else {
++        return String::new();
++    };
++    match paths.len() - 1 {
++        0 => fl!("quoted-name", name = shown_name(first)),
++        more => fl!("name-and-more", name = shown_name(first), more = more),
++    }
++}
++
++/// The folder all of `paths` are in. Called for every redraw, with any number of paths.
++pub fn common_parent(paths: &[PathBuf]) -> Option<&Path> {
++    let parent = paths.first()?.parent()?;
++    let folder = parent.as_os_str().as_bytes();
++    let folder = folder.strip_suffix(b"/").unwrap_or(folder);
++    let is_inside = |path: &PathBuf| {
++        path.as_os_str()
++            .as_bytes()
++            .strip_prefix(folder)
++            .and_then(|rest| rest.strip_prefix(b"/"))
++            .is_some_and(|name| !name.contains(&b'/'))
++    };
++    (paths.iter().all(is_inside) || paths.iter().all(|path| path.parent() == Some(parent)))
++        .then_some(parent)
++}
++
++/// At most the first lines of a text, each of a readable length.
++pub fn short_text(text: &str) -> String {
++    let lines: Vec<&str> = text.trim().lines().collect();
++    let mut shown: Vec<Cow<str>> = lines
++        .iter()
++        .take(LINES)
++        .map(|line| cut_middle(line, LINE_LENGTH))
++        .collect();
++    if lines.len() > LINES {
++        shown.push(fl!("and-more", more = (lines.len() - LINES)).into());
++    }
++    shown.join("\n")
++}
++
++/// Why something went wrong, in plain words where they are known.
++pub fn io_reason(err: &io::Error) -> String {
++    match err.kind() {
++        io::ErrorKind::StorageFull => fl!("reason-full"),
++        io::ErrorKind::QuotaExceeded => fl!("reason-quota"),
++        io::ErrorKind::PermissionDenied => fl!("reason-permission"),
++        io::ErrorKind::ReadOnlyFilesystem => fl!("reason-read-only"),
++        io::ErrorKind::NotFound => fl!("reason-not-found"),
++        io::ErrorKind::AlreadyExists => fl!("reason-exists"),
++        io::ErrorKind::FileTooLarge => fl!("reason-too-large"),
++        io::ErrorKind::InvalidFilename => fl!("reason-name"),
++        io::ErrorKind::NotConnected
++        | io::ErrorKind::HostUnreachable
++        | io::ErrorKind::NetworkUnreachable
++        | io::ErrorKind::NetworkDown
++        | io::ErrorKind::ConnectionReset
++        | io::ErrorKind::ConnectionAborted
++        | io::ErrorKind::StaleNetworkFileHandle
++        | io::ErrorKind::TimedOut => fl!("reason-connection"),
++        _ => match err.raw_os_error() {
++            Some(libc::EIO) => fl!("reason-io"),
++            Some(libc::EHOSTDOWN | libc::ENODEV | libc::ENXIO) => fl!("reason-connection"),
++            _ => err.to_string(),
++        },
++    }
++}
++
++/// The text for a file that failed. A cause from the system gets the name of the file in front; our own
++/// texts are complete sentences with the name in them.
++pub fn file_failed(path: &Path, err: &(dyn Error + 'static)) -> String {
++    let mut cause = err;
++    while let Some(next) = cause.source() {
++        cause = next;
++    }
++    let reason = cause.downcast_ref::<io::Error>().map(io_reason);
++    #[cfg(feature = "gvfs")]
++    let reason = reason.or_else(|| cause.downcast_ref::<glib::Error>().map(gio_reason));
++    match reason {
++        Some(reason) => fl!("file-failed", name = shown_name(path), reason = reason),
++        None => cause.to_string(),
++    }
++}
++
++/// The same for a copy made by gio, which is tried when a file cannot be created in the normal way.
++#[cfg(feature = "gvfs")]
++fn gio_reason(err: &glib::Error) -> String {
++    use gio::IOErrorEnum;
++    let kind = match err.kind::<IOErrorEnum>() {
++        Some(IOErrorEnum::NoSpace) => io::ErrorKind::StorageFull,
++        Some(IOErrorEnum::PermissionDenied) => io::ErrorKind::PermissionDenied,
++        Some(IOErrorEnum::ReadOnly) => io::ErrorKind::ReadOnlyFilesystem,
++        Some(IOErrorEnum::NotFound) => io::ErrorKind::NotFound,
++        Some(IOErrorEnum::Exists) => io::ErrorKind::AlreadyExists,
++        Some(IOErrorEnum::FilenameTooLong | IOErrorEnum::InvalidFilename) => {
++            io::ErrorKind::InvalidFilename
++        }
++        Some(
++            IOErrorEnum::HostUnreachable
++            | IOErrorEnum::NetworkUnreachable
++            | IOErrorEnum::ConnectionRefused
++            | IOErrorEnum::NotConnected
++            | IOErrorEnum::TimedOut,
++        ) => io::ErrorKind::NotConnected,
++        _ => return err.message().to_string(),
++    };
++    io_reason(&kind.into())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use anyhow::Context;
++
++    #[test]
++    fn long_names_keep_their_beginning_and_extension() {
++        let name = shown_name(Path::new(&format!("/a/Holiday {}.mkv", "ü".repeat(240))));
++        assert_eq!(name.chars().count(), NAME_LENGTH);
++        assert!(name.starts_with("Holiday ") && name.ends_with(".mkv") && name.contains('…'));
++        assert_eq!(shown_name(Path::new("/a/film.mkv")), "film.mkv");
++        assert_eq!(shown_name(Path::new("/a/two\nlines")), "two\u{fffd}lines");
++        assert_eq!(shown_name(Path::new("/")), "/");
++    }
++
++    #[test]
++    fn many_paths_make_a_short_text() {
++        let paths: Vec<_> = (0..100_000).map(|i| format!("/a/{i}").into()).collect();
++        let text = names(&paths);
++        assert!(text.contains('0') && text.contains("99999"), "{text}");
++        assert!(text.chars().count() < 60, "{text}");
++        assert_eq!(common_parent(&paths), Some(Path::new("/a")));
++    }
++
++    #[test]
++    fn common_parent_is_exact() {
++        let parent = |paths: &[&str]| {
++            let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
++            common_parent(&paths).map(Path::to_path_buf)
++        };
++        assert_eq!(parent(&["/a/x", "/a/y"]), Some("/a".into()));
++        assert_eq!(parent(&["/x", "/y"]), Some("/".into()));
++        assert_eq!(parent(&["/a/x", "/a/b/y"]), None);
++        assert_eq!(parent(&["/a/x", "/ab/y"]), None);
++        assert_eq!(parent(&["/a/x/", "/a/y"]), Some("/a".into()));
++        assert_eq!(parent(&[]), None);
++    }
++
++    #[test]
++    fn long_errors_are_cut() {
++        let text = (0..1000).map(|i| format!("line {i}\n")).collect::<String>();
++        let short = short_text(&text);
++        assert_eq!(short.lines().count(), LINES + 1);
++        assert!(short.starts_with("line 0\n") && short.contains("990"));
++        assert_eq!(short_text("one\ntwo\n"), "one\ntwo");
++        assert!(short_text(&"x".repeat(5000)).chars().count() <= LINE_LENGTH);
++    }
++
++    #[test]
++    fn the_cause_is_named_in_plain_words() {
++        let full = || io::Error::from_raw_os_error(libc::ENOSPC);
++        let err: Box<dyn Error> = Err::<(), _>(full())
++            .context("failed to write")
++            .unwrap_err()
++            .into();
++        let text = file_failed(Path::new("/a/film.mkv"), err.as_ref());
++        assert!(
++            text.contains("film.mkv") && text.contains(&fl!("reason-full")),
++            "{text}"
++        );
++        assert!(!text.contains("failed to write"), "{text}");
++        let own: Box<dyn Error> = "The copy differs".into();
++        assert_eq!(
++            file_failed(Path::new("/a/b"), own.as_ref()),
++            "The copy differs"
++        );
++    }
++}
+diff --git a/src/operation_list.rs b/src/operation_list.rs
+new file mode 100644
+index 0000000..fa2c61e
+--- /dev/null
++++ b/src/operation_list.rs
+@@ -0,0 +1,80 @@
++//! Lists of operations in dialogs and in the history. They stay readable and fast with any number of
++//! operations and files: long names are cut on one line, long lists end with "and 12 more".
++
++use cosmic::iced::{Length, core::text};
++use cosmic::{Element, widget};
++
++use crate::fl;
++use crate::operation::{ControllerState, Operation, words};
++
++/// Entries of a dialog.
++const IN_DIALOG: usize = 20;
++/// Entries of one section of the history.
++pub const IN_SECTION: usize = 100;
++/// Height of the list in a dialog, it scrolls beyond that.
++const DIALOG_HEIGHT: f32 = 280.0;
++
++/// What an operation is about, on at most three lines.
++pub fn title<'a>(text: String) -> widget::Text<'a, cosmic::Theme> {
++    widget::text::body(text)
++        .wrapping(text::Wrapping::WordOrGlyph)
++        .ellipsize(text::Ellipsize::Middle(text::EllipsizeHeightLimit::Lines(
++            3,
++        )))
++        .width(Length::Fill)
++}
++
++/// An operation that runs or waits, and how far it is.
++pub fn pending<'a, M: 'static>(
++    operation: &Operation,
++    progress: f32,
++    state: ControllerState,
++) -> Element<'a, M> {
++    let Some(text) = operation.title() else {
++        return title(operation.pending_text(progress, state)).into();
++    };
++    widget::column::with_children([
++        title(text).into(),
++        widget::text::caption(Operation::progress_text(progress, state)).into(),
++    ])
++    .into()
++}
++
++/// How many of `count` entries do not fit into `limit`, as text.
++pub fn more(count: usize, limit: usize) -> Option<String> {
++    (count > limit).then(|| fl!("and-more", more = (count - limit)))
++}
++
++/// What failed, and below it why.
++pub fn failure<'a, M: 'static>(title: String, reason: &str) -> Element<'a, M> {
++    widget::column::with_children([
++        widget::text::heading(title)
++            .wrapping(text::Wrapping::WordOrGlyph)
++            .into(),
++        widget::text::body(words::short_text(reason))
++            .wrapping(text::Wrapping::WordOrGlyph)
++            .into(),
++    ])
++    .spacing(4)
++    .width(Length::Fill)
++    .into()
++}
++
++/// A scrolling list for a dialog. `entries` may be as long as it wants to be.
++pub fn dialog_list<'a, M: 'static>(
++    count: usize,
++    entries: impl Iterator<Item = Element<'a, M>>,
++) -> Element<'a, M> {
++    let mut list: Vec<Element<'a, M>> = entries.take(IN_DIALOG).collect();
++    if let Some(text) = more(count, IN_DIALOG) {
++        list.push(widget::text::body(text).into());
++    }
++    widget::container(widget::scrollable(
++        // Room for the scroll bar
++        widget::column::with_children(list)
++            .spacing(12)
++            .padding([0, 16, 0, 0]),
++    ))
++    .max_height(DIALOG_HEIGHT)
++    .into()
++}
+diff --git a/src/sevenzip/tests.rs b/src/sevenzip/tests.rs
+index 5c5661c..3aa6f0a 100644
+--- a/src/sevenzip/tests.rs
++++ b/src/sevenzip/tests.rs
+@@ -682,13 +682,8 @@ fn failed_operations_do_not_show_the_password() {
+         to: PathBuf::from("/"),
+         password: Some("hidden".into()),
+     };
+-    assert!(operation.failed_text("x").contains("hidden"));
+-    assert!(
+-        !operation
+-            .without_password()
+-            .failed_text("x")
+-            .contains("hidden")
+-    );
++    assert!(format!("{operation:?}").contains("hidden"));
++    assert!(!format!("{:?}", operation.without_password()).contains("hidden"));
+ }
+ 
+ #[test]

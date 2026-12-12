@@ -197,5 +197,26 @@ diff -rq "$W/src/small" "$SHM/target/small" >/dev/null || fail "copies differ"
 close_all
 ok
 
+step "300 failures are one dialog"
+mkdir "$OUT/four"
+python3 -I - "$JOURNAL" "$W/missing" "$OUT/four/" <<'PY'
+import json, sys
+journal, source, target = sys.argv[1:]
+for i in range(300):
+    name = f"{source}/{'a very long name ' * 12}{i}"
+    record = {"moving": None, "paths": [name], "to": target, "verify": False, "state": "Open"}
+    open(f"{journal}/{9000 + i}.log", "w").close()
+    json.dump(record, open(f"{journal}/{9000 + i}.json", "w"))
+PY
+open_window "$OUT/four"; confirm 10
+all_failed() { [[ "$(grep -l '"state": *"Failed"' "$JOURNAL"/9*.json | wc -l)" == 300 ]]; }
+until_true 60 all_failed || fail "not all failed"
+until_true 10 dialog_open || fail "no dialog"
+read -r x y <<< "$BUTTON"; click $((x - 78)) "$y"   # Cancel, left of Retry
+click 150 700
+! until_true 2 dialog_open || fail "there is another dialog"
+close_all
+ok
+
 ! grep -i "panicked" "$W/app.log" || fail "the file manager crashed"
 echo "All end-to-end tests passed ($BIN)."

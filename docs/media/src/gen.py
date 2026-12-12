@@ -1163,10 +1163,58 @@ def folder_icon():
     s = svg(W, H, b, (), wall=True, title="COSMIC Files on the home folder in grid view: Desktop, Documents, Downloads, Music, Pictures and Videos with their own icons, and projects with the code folder icon from its .directory file, also in the sidebar")
     return s.replace("<defs>", "<defs>" + syms, 1)
 
+def transfers():
+    W, H = 1000, 560
+    LINE = 'stroke="#ffffff" stroke-opacity=".1"'
+    b = f'<rect width="{W}" height="{H}" fill="#1b1b1b"/>'
+    for i, s in enumerate(("File", "Edit", "View", "Sort")): b += t(56 + i * 58, 34, s, 13.5, ACC_TXT, 500)
+    b += f'<path d="M{W-96} 34h10M{W-30} 24l10 10M{W-20} 24l-10 10" stroke="{TXT}" stroke-width="1.7" stroke-linecap="round"/><rect x="{W-63}" y="24" width="10" height="10" rx="2" fill="none" stroke="{TXT}" stroke-width="1.6"/>'
+    b += f'<path d="M22 24h14M22 29h14M22 34h14" stroke="{ACC_TXT}" stroke-width="1.6" stroke-linecap="round"/>'
+    # left: the target folder, with the files that arrived
+    b += t(28, 82, "Backup", 19, TXT, 600)
+    files = [("Alps.mkv", "4.2 GB", "#e8703a"), ("Beach.mkv", "3.8 GB", "#e8703a"), ("Castle.mkv", "1.9 GB", "#e8703a"),
+             ("Song 1.flac", "31 MB", "#a55ae0"), ("Song 2.flac", "28 MB", "#a55ae0"), ("Song 3.flac", "35 MB", "#a55ae0")]
+    for i, (name, size, col) in enumerate(files):
+        y = 104 + i * 56
+        b += f'<rect x="28" y="{y}" width="40" height="34" rx="6" fill="{col}"/>'
+        if name.endswith("mkv"): b += f'<path d="M43 {y+10}l13 7-13 7z" fill="#fff"/>'
+        else: b += f'<path d="M45 {y+24}v-14l10-2v14" fill="none" stroke="#fff" stroke-width="2"/><circle cx="42.5" cy="{y+24}" r="2.8" fill="#fff"/><circle cx="52.5" cy="{y+22}" r="2.8" fill="#fff"/>'
+        b += t(82, y + 15, name, 14) + t(82, y + 32, size, 12, MUTED)
+        if i < 5: b += f'<path d="M28 {y+45}h412" {LINE}/>'
+    # right: the list of transfers
+    X, PW = 470, 506
+    b += f'<rect x="{X}" y="54" width="{PW}" height="410" rx="10" fill="#262626"/>' + t(X + 24, 90, "Edit history", 19, TXT, 600)
+    def glyph(kind, x, y, col=TXT):
+        d = {"pause": "M-3 -5v10M3 -5v10", "close": "M-4 -4l8 8M4 -4l-8 8", "up": "M-5 3l5-5 5 5", "down": "M-5 -3l5 5 5-5",
+             "first": "M-5 4l5-5 5 5M0 -6v.1", "retry": "M4.500 -2.500a5 5 0 1 0 .5 3.500M5 -6v4h-4"}.get(kind)
+        if kind == "play": return f'<path transform="translate({x},{y})" d="M-4 -6l10 6-10 6z" fill="{col}"/>'
+        return f'<path transform="translate({x},{y})" d="{d}" fill="none" stroke="{col}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
+    def card(y, h): return f'<rect x="{X+24}" y="{y}" width="{PW-48}" height="{h}" rx="9" fill="#353535"/>'
+    xl, xr = X + 42, X + PW - 42
+    b += t(X + 24, 122, "Pending", 13.5, TXT, 600) + card(132, 184)
+    b += f'<rect x="{xl}" y="154" width="340" height="4" rx="2" fill="#6a6a6a"/><rect x="{xl}" y="154" width="216" height="4" rx="2" fill="{ACC_TXT}"/>'
+    b += glyph("pause", xr - 34, 156) + glyph("close", xr, 156)
+    b += t(xl, 184, 'Copy "Alps.mkv" and 243 more to "Backup"', 14) + t(xl, 202, "64%", 12, MUTED) + t(xl + 40, 202, "Castle.mkv", 12, MUTED)
+    b += t(xl, 220, "156 of 244 files · 9.9 GB of 15.4 GB · 112 MB/s · 0:49 left", 12, MUTED)
+    b += f'<path d="M{X+24} 238h{PW-48}" {LINE}/>'
+    b += t(xl, 264, 'Move "Photo 1.jpg" and 19,999 more to "Archive"', 14) + t(xl, 282, "waiting", 12, MUTED)
+    for i, k in enumerate(("play", "first", "up", "down")): b += glyph(k, xl + 8 + i * 32, 300)
+    b += glyph("close", xr, 300)
+    b += t(X + 24, 344, "Failed", 13.5, TXT, 600) + card(354, 92)
+    b += t(xl, 382, 'Could not copy "Concert.mkv" to "USB stick"', 14, TXT, 600)
+    b += t(xl, 403, '"Concert.mkv": The file is too large for this drive.', 13) + t(xl, 422, "FAT32 drives take up to 4 GB per file.", 13)
+    b += glyph("retry", xr, 400)
+    # footer
+    b += f'<rect x="12" y="476" width="{W-24}" height="72" rx="10" fill="#262626"/>'
+    b += f'<rect x="28" y="496" width="868" height="4" rx="2" fill="#6a6a6a"/><rect x="28" y="496" width="278" height="4" rx="2" fill="{ACC_TXT}"/>'
+    b += glyph("pause", 922, 498) + glyph("close", 956, 498)
+    b += t(28, 528, 'Copying 244 items from "Summer holiday" to "Backup" (64%) · 1 waiting', 13.5) + t(W - 28, 528, "Details", 13.5, ACC_TXT, 500, "end")
+    return svg(W, H, b, title="COSMIC Files with the list of transfers: one copy running with progress, speed and time left, a move of 20,000 files waiting with buttons to start it or change the order, and a failed copy with its reason and a retry button")
+
 write("hero.svg", hero()); write("social.svg", social()); write("taskbar.svg", taskbar()); write("taskbar-preview.svg", preview())
 write("taskbar-menu.svg", menus()); write("tray-colors.svg", traycol()); write("ws-keeper.svg", wsk()); write("show-desktop.svg", showd())
 write("text-editor.svg", texteditor()); write("text-editor-changes.svg", changes()); write("text-editor-compare.svg", compare()); write("text-editor-views.svg", views())
 write("text-editor-slash.svg", slash()); write("text-editor-markdown.svg", mdedit()); write("taskbar-pin.svg", wspin())
 write("text-editor-hero.svg", editor_hero()); write("taskbar-vertical.svg", vertical())
 write("text-editor-find.svg", find()); write("text-editor-find-all.svg", find_all()); write("text-editor-find-in-files.svg", find_files())
-write("files-folder-icon.svg", folder_icon())
+write("files-folder-icon.svg", folder_icon()); write("files-transfers.svg", transfers())

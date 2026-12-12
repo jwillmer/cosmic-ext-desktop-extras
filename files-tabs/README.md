@@ -25,17 +25,19 @@ Copies, moves to another drive, and packing or unpacking archives run one at a t
 starts when the one before it ends, also when they were started in different windows. Moves within
 the same drive take no time and never wait.
 
+![The list of transfers in COSMIC Files: a running copy with progress, speed and time left, a waiting move of 20,000 files, and a failed copy with its reason](../docs/media/files-transfers.svg)
+
 Click **Details** below the progress bar, or open **Edit > History...**, to manage them:
 
-- See the current file, how much is done, the speed and the time left.
+- See the current file, how many files and how much is done, the speed and the time left.
 - Pause, continue or cancel each one. Pausing one lets the next one start; the pause button below the
   progress bar stops them all.
 - For a waiting one: start it now, run it next, or move it up or down.
-- Retry one that failed.
+- See in plain words why one failed, and retry it. Several failures share one message.
 
 **Many small files.** Within one copy or move, files up to 1 MB are copied 16 at a time, because for them
 most of the time goes into waiting for the drive or the server. 1,000 files of 8 KB to a network share
-took about 5 seconds instead of 29, and to an SSD under a second instead of 4.
+took about 4 seconds instead of 29, and to an SSD under a second instead of 4.
 
 **Continue after a restart.** If the PC or Files stops in the middle of a copy or move, the next
 Files window asks whether to continue. Files that are complete are not copied again; the file that

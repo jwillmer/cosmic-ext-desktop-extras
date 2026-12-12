@@ -109,10 +109,23 @@ of at most 256 files or 64 MiB.
 |---|---|---|
 | SSD (ext4) | 4.3 | under 1 |
 | SSD, CRC check | 6.1 | under 1 |
-| Network share (SMB) | 29.2 | 5.5 |
-| Network share, CRC check | 38.3 | 4.8 |
+| Network share (SMB) | 29.2 | 3.8 (3.1 to 4.9) |
+| Network share, CRC check | 38.3 | 4.1 (3.5 to 4.6) |
 
-One run each, through the real window.
+Through the real window. The share with 16 at a time: average and range of four runs each, taken in turns; the
+others: one run. For files this small the check costs little, because most of the time goes into creating them.
+
+## Lists and messages
+
+`src/operation/words.rs` (texts) and `src/operation_list.rs` (widgets) keep dialogs and the history readable with
+any number of files and operations:
+
+- Names are cut in the middle at 60 characters, paths at 100, and errors after 10 lines. Files are named as
+  "first file and 243 more".
+- A dialog lists at most 20 operations, a section of the history 100, then "and N more".
+- Failures that were not answered yet share one dialog.
+- The cause of an error is taken from the system error (drive full, no permission, read-only, connection lost,
+  too large for FAT32, ...). The technical text goes to the log.
 
 ## Archives
 
