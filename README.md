@@ -19,6 +19,8 @@ Formerly `cosmic-desktop-extras`; old links redirect.
 - **Text Editor:** write Markdown like in Obsidian or Typora and see it rendered live, in plain
   files and inside COSMIC's own editor. Every tab comes back after a restart, unsaved drafts
   included.
+- **Files:** copies and moves wait in a queue, continue after a restart and are faster with many small
+  files. 7z archives work too.
 - **Helpers:** windows stay on their workspaces across logins, Super+D shows the desktop, and tray
   icons keep their colours.
 
@@ -58,29 +60,44 @@ there, and starting it from anywhere takes you along. A small pin marks pinned a
 
 Install: `./install.sh taskbar` · [More about the taskbar](taskbar/README.md)
 
-### Terminal tab counts and Files tab counts (taskbar add-ons)
+### Files
 
-The taskbar shows "3 tabs" for COSMIC Terminal windows, and "2 tabs" or "14 items" for COSMIC Files
-windows.
+COSMIC's own file manager, with a transfer queue, 7z archives and faster copies.
 
-**Transfer queue in Files.** Copies and moves run one after the other, continue after a crash or a restart,
-and can be checked against the originals. Files also opens, tests and creates 7z archives
-([more](files-tabs/README.md#transfer-queue)).
+**Transfer queue.** Copies and moves run one after the other instead of all at once. See the speed and the time
+left, and pause, reorder or retry each one. A failed copy names the file and the reason.
 
 [![The list of transfers in COSMIC Files: a running copy with progress, speed and time left, a waiting move of 20,000 files, and a failed copy with its reason](docs/media/files-transfers.svg)](files-tabs/README.md#transfer-queue)
 
-**Folder icons in Files.** The patched Files also shows a folder's own icon, set in a small
-`.directory` file inside the folder (as in KDE's Dolphin). It comes with a code folder icon for
-your projects folder.
+**Continue after a restart.** If the PC or Files stops in the middle of a copy or move, the next window asks
+whether to continue. Files that are complete are not copied again. If you like, every copy is compared with its
+original.
 
-**Copy on select in Terminal.** Optional: text selected with the mouse in the patched Terminal
-goes straight to the clipboard. Other apps are left alone, so Ctrl+A in a browser field never
-overwrites what you copied ([how to turn it on](terminal-tabs/README.md#settings)).
+**Fast with many small files.** 1,000 files of 8 KB to a network share take about 4 seconds instead of 29.
+
+**7z, RAR and ISO.** Create 7z archives with a password, test them for errors, and open 7z, RAR and ISO files.
+Needs the `7zip` package.
+
+[![Two dialogs of COSMIC Files: one asks whether to continue interrupted transfers, the other creates a 7z archive with a password, compression level and split size](docs/media/files-dialogs.svg)](files-tabs/README.md#archives)
+
+**Folder icons.** A folder shows its own icon, set in a small `.directory` file inside it (as in KDE's Dolphin).
+A code folder icon for your projects folder comes with it.
 
 [![COSMIC Files on the home folder: the standard folders with their icons, and projects with the code folder icon](docs/media/files-folder-icon.svg)](files-tabs/README.md#folder-icons)
 
-Install: `./install.sh terminal-tabs files-tabs` ·
-[Terminal](terminal-tabs/README.md) · [Files](files-tabs/README.md)
+With the taskbar, each Files window also shows "2 tabs" or "14 items".
+
+Install: `./install.sh files-tabs` · [More about Files](files-tabs/README.md)
+
+### Terminal
+
+With the taskbar, each COSMIC Terminal window shows how many tabs it has: "3 tabs".
+
+**Copy on select.** Optional: text selected with the mouse in the patched Terminal goes straight to the
+clipboard. Other apps are left alone, so Ctrl+A in a browser field never overwrites what you copied
+([how to turn it on](terminal-tabs/README.md#settings)).
+
+Install: `./install.sh terminal-tabs` · [More about the Terminal](terminal-tabs/README.md)
 
 ### Tray colors
 

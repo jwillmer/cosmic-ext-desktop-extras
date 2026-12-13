@@ -13,8 +13,8 @@ System76. COSMIC is a trademark of System76; see its <a href="https://github.com
 
 <p class="lead">See every window on your workspace at a glance with live previews and move windows
 between workspaces from a right-click. Write Markdown like in Obsidian or Typora and see it
-rendered live, in plain files and inside COSMIC's own editor. Plus windows that stay on their
-workspaces across logins and Super+D to show the desktop. For COSMIC on Pop!_OS 24.04
+rendered live, in plain files and inside COSMIC's own editor. Copy files in a queue that
+continues after a restart. Plus windows that stay on their workspaces across logins and Super+D to show the desktop. For COSMIC on Pop!_OS 24.04
 (Wayland).</p>
 
 <div class="hero"><img src="media/hero.svg" width="1280" height="220" alt="The COSMIC panel with the taskbar, coloured tray icons and clock"></div>
@@ -55,23 +55,41 @@ Workspace Keeper.
 
 [More about the taskbar](https://github.com/jwillmer/cosmic-ext-desktop-extras/blob/main/taskbar/README.md)
 
-### Terminal and Files tab counts
+## Files
 
-Add-ons for the taskbar: it shows "3 tabs" for COSMIC Terminal windows, and "2 tabs" or "14 items"
-for COSMIC Files windows. The patched Files also gives a folder its own icon, with a code folder
-icon for your projects. The patched Terminal can copy a mouse selection straight to the clipboard
-(optional).
+COSMIC's own file manager, with a transfer queue, 7z archives and faster copies.
 
-**Transfer queue in Files.** Copies and moves run one after the other, with speed and time left. They continue
-after a crash or a restart, and can be checked against the originals. Files also opens, tests and creates 7z
-archives.
+**Transfer queue.** Copies and moves run one after the other instead of all at once. See the speed and the time
+left, and pause, reorder or retry each one. A failed copy names the file and the reason.
 
 ![The list of transfers in COSMIC Files: a running copy with progress, speed and time left, a waiting move of 20,000 files, and a failed copy with its reason](media/files-transfers.svg)
 
+**Continue after a restart.** If the PC or Files stops in the middle of a copy or move, the next window asks
+whether to continue. Files that are complete are not copied again. If you like, every copy is compared with its
+original.
+
+**Fast with many small files.** 1,000 files of 8 KB to a network share take about 4 seconds instead of 29.
+
+**7z, RAR and ISO.** Create 7z archives with a password, test them for errors, and open 7z, RAR and ISO files.
+Needs the `7zip` package.
+
+![Two dialogs of COSMIC Files: one asks whether to continue interrupted transfers, the other creates a 7z archive with a password, compression level and split size](media/files-dialogs.svg)
+
+**Folder icons.** A folder shows its own icon, set in a small `.directory` file inside it (as in KDE's Dolphin).
+A code folder icon for your projects folder comes with it.
+
 ![COSMIC Files on the home folder: the standard folders with their icons, and projects with the code folder icon](media/files-folder-icon.svg)
 
-[Terminal](https://github.com/jwillmer/cosmic-ext-desktop-extras/blob/main/terminal-tabs/README.md) ·
-[Files](https://github.com/jwillmer/cosmic-ext-desktop-extras/blob/main/files-tabs/README.md)
+With the taskbar, each Files window also shows "2 tabs" or "14 items".
+
+[More about Files](https://github.com/jwillmer/cosmic-ext-desktop-extras/blob/main/files-tabs/README.md)
+
+## Terminal
+
+With the taskbar, each COSMIC Terminal window shows how many tabs it has: "3 tabs". Optional: text selected with
+the mouse goes straight to the clipboard, without touching other apps.
+
+[More about the Terminal](https://github.com/jwillmer/cosmic-ext-desktop-extras/blob/main/terminal-tabs/README.md)
 
 ## Tray colors
 
