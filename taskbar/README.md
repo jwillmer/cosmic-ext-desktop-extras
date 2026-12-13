@@ -51,7 +51,7 @@ app icon, the window title and a useful second line.
 
 ## Upstream requests
 
-The taskbar is a working example for these COSMIC feature requests:
+These COSMIC feature requests track some of what the taskbar does:
 [window items with titles (#297)](https://github.com/pop-os/cosmic-applets/issues/297), [hover preview (#1405)](https://github.com/pop-os/cosmic-applets/issues/1405),
 [overflow (#1399)](https://github.com/pop-os/cosmic-applets/issues/1399), [Move to workspace (#1623)](https://github.com/pop-os/cosmic-applets/issues/1623) and
 [second line (#1624)](https://github.com/pop-os/cosmic-applets/issues/1624).

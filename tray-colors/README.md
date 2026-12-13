@@ -15,7 +15,7 @@ icons look the way the app drew them.
 
 ## Upstream request
 
-Proposed for COSMIC itself in [cosmic-applets #1625](https://github.com/pop-os/cosmic-applets/issues/1625).
+Tracked for COSMIC itself in [cosmic-applets #1625](https://github.com/pop-os/cosmic-applets/issues/1625).
 
 ## Install
 
