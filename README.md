@@ -322,6 +322,8 @@ Questions and problems with this repo belong in [its own issues](https://github.
 | 7z and RAR archives in Files | [cosmic-files #1009](https://github.com/pop-os/cosmic-files/issues/1009) |
 | A folder's own icon in Files | [cosmic-files #591](https://github.com/pop-os/cosmic-files/issues/591), [cosmic-files #1427](https://github.com/pop-os/cosmic-files/issues/1427) (closed as a duplicate) |
 
+Overview for the COSMIC community: [Show and tell discussion](https://github.com/pop-os/cosmic-epoch/discussions/4002).
+
 ## Credits and license
 
 Built on System76's [COSMIC](https://github.com/pop-os/cosmic-epoch) desktop. The taskbar and tray
