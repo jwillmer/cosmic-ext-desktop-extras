@@ -39,7 +39,7 @@ python3 -m unittest discover -s ws-keeper -v
 python3 -m unittest discover -s lib -v
 ```
 
-End-to-end test of the file manager, not part of `test.sh` (about 1.5 minutes, writes about 35 GB to
+End-to-end test of the file manager, not part of `test.sh` (about 1.5 minutes, writes about 20 GB to
 the temp folder):
 
 ```sh

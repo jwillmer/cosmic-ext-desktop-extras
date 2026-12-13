@@ -185,6 +185,8 @@ close_all
 ok
 
 step "copy with CRC check"
+# Nothing has to be caught in the middle from here on, so the files can be smaller.
+truncate -s "$((MB / 10 + 1))M" "$W"/src/film?.bin
 echo true > "$CONFIG/verify_transfers"
 open_window "$W/src"; open_window "$OUT/three"
 before="$(ls "$JOURNAL"/*.log)"

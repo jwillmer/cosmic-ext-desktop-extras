@@ -92,6 +92,10 @@ does not offer a transfer that is still running.
   file system has no creation times to recognize it by, the transfer stays in the list until the drive is back.
 - A missing source or target folder, or an empty mount point, is an error ("connect the drive"), never a
   finished transfer.
+- A continued move removes the empty folder of an item that was complete, and takes a file that already has its
+  new name (a hard link) as moved, without asking.
+- The log is read where the transfer runs, so a long one does not freeze the window. Every waiting or failed
+  transfer keeps its log open, so Files raises its limit of open files to 65,536.
 - 50 finished transfers are kept, without their logs; cancelled ones are dropped.
 
 The CRC check computes a CRC32 while copying, syncs the copy, drops it from the page cache
