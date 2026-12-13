@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Tue, 10 Nov 2026 22:58:24 +0100
-Subject: [PATCH 12/47] minimize: write a pid file at start for the App List
+Subject: [PATCH 12/49] minimize: write a pid file at start for the App List
 
 The App List hid the apps the taskbar shows whenever the taskbar binary
 was installed, also while the taskbar was not running. The taskbar now

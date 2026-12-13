@@ -237,7 +237,7 @@ def menus():
                 out += t(x + mw - 18, cy + 23, r[3], 12, MUTED, anchor="end")
             cy += rh
         return out, h
-    m1 = [("n", "New window"), ("sep",), ("n", "Minimize"), ("n", "Maximize"), ("hover", "Move to workspace", "sub"), ("sep",), ("n", "Close window", "key", "middle-click")]
+    m1 = [("n", "New window"), ("sep",), ("n", "Minimize"), ("n", "Maximize"), ("hover", "Move to workspace", "sub"), ("n", "Pin to app tray"), ("sep",), ("n", "Close window", "key", "middle-click")]
     m2 = [("back", "Back"), ("sep",), ("ws", "Workspace 1"), ("cur", "Work"), ("ws", "Music"), ("ws", "Workspace 4")]
     x1, x2, y0 = 80, 520, 70
     s1, h1 = menu(x1, y0, m1, "Right-click a window in the taskbar")
@@ -980,14 +980,15 @@ def wspin():
         pos[ic] = (x, w); x += w + 6
     # menu above the hovered Inbox item
     rows = [("New window", "", ""), ("", "", "sep"), ("Minimize", "", ""), ("Maximize", "", ""),
-            ("Move to workspace", "sub", ""), ("Always open on “Work”", "", "hover"), ("", "", "sep"),
+            ("Move to workspace", "sub", ""), ("Always open on “Work”", "", "hover"),
+            ("Pin to app tray", "", ""), ("", "", "sep"),
             ("Close window", "", "")]
     mw = 270
     _, mh = popup_rows(0, 0, mw, rows, 34)
     mx_, mw_ = pos["mail"]; mx = mx_ + mw_ / 2 - 60; my = py - mh - 12
     b += shadow_rect(mx, my, mw, mh, 12, "#262626")
     g, _ = popup_rows(mx, my, mw, rows, 34); b += g
-    b += t(mx + mw - 18, my + 6 + 34 * 5 + 13 * 2 + 22, "middle-click", 12, MUTED, anchor="end")
+    b += t(mx + mw - 18, my + 6 + 34 * 6 + 13 * 2 + 22, "middle-click", 12, MUTED, anchor="end")
     # pointer on the hovered row
     hy = my + 6 + 34 + 13 + 34 * 3 + 20
     b += f'<path d="M{mx+200} {hy}l0 17 4.5-4.2 3 6.6 2.6-1.2-3-6.4 6-.4z" fill="#fff" stroke="#111" stroke-width="1.2" stroke-linejoin="round"/>'

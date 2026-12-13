@@ -29,6 +29,9 @@ app icon, the window title and a useful second line.
   menu can also pin the app: **Always open on “Work”** makes the app's windows open on the
   workspace it is on now, and **Stop opening on “Work”** removes the pin. Pinned apps show a small
   pin on their icon.
+- **Pin to app tray** in the same menu keeps the app's icon in the App List and the dock while it is
+  closed, like COSMIC's own entry of that name. A check mark shows that it is pinned; click again to
+  unpin it.
 
   ![Right-click menu and the Move to workspace page](../docs/media/taskbar-menu.svg)
 

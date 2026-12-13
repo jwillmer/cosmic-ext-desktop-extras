@@ -1,0 +1,282 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jens Willmer <info@jwillmer.de>
+Date: Sun, 13 Dec 2026 02:14:33 +0100
+Subject: [PATCH 49/49] minimize: pin an app to the app tray from the window
+ menu
+
+The App List hides an app while its window is in the taskbar, and with
+it the App List's own "Pin to app tray" entry. The window menu now has
+the same entry, with the same check mark. It edits the App List's list
+of pinned apps, so both menus always agree. A list that cannot be read
+is never written, so a damaged file does not cost the other pins.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/cosmic-applet-minimize/i18n/en/cosmic_applet_minimize.ftl b/cosmic-applet-minimize/i18n/en/cosmic_applet_minimize.ftl
+index 6ac23dbf..baa88548 100644
+--- a/cosmic-applet-minimize/i18n/en/cosmic_applet_minimize.ftl
++++ b/cosmic-applet-minimize/i18n/en/cosmic_applet_minimize.ftl
+@@ -9,6 +9,7 @@ back = Back
+ workspace = Workspace { $name }
+ pin-workspace = Always open on “{ $name }”
+ unpin-workspace = Stop opening on “{ $name }”
++pin-tray = Pin to app tray
+ tabs = { $count ->
+     [one] 1 tab
+    *[other] { $count } tabs
+diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
+index ab742ca4..2d8be7fd 100644
+--- a/cosmic-applet-minimize/src/lib.rs
++++ b/cosmic-applet-minimize/src/lib.rs
+@@ -18,6 +18,7 @@ mod sizes;
+ mod tab_watch;
+ mod taskbar_pid;
+ mod title_rows;
++mod tray_pin;
+ pub(crate) mod wayland_handler;
+ pub(crate) mod wayland_subscription;
+ pub(crate) mod window_image;
+@@ -111,6 +112,9 @@ struct Minimize {
+     menu_page: MenuPage,
+     /// Workspace Keeper pin of the menu's app, read when the menu opens: `None` hides the entry.
+     menu_pin: Option<Option<String>>,
++    /// Whether the menu's app is pinned to the app tray, read when the menu opens: `None` hides the
++    /// entry.
++    menu_tray_pin: Option<bool>,
+     gpus: Option<Arc<[gpu::Descriptor]>>,
+     /// App ids never shown.
+     ignore_file: ignore_file::IgnoreFile,
+@@ -1076,6 +1080,26 @@ impl Minimize {
+                 }
+                 None => {}
+             }
++            if let Some(pinned) = self.menu_tray_pin {
++                let mut entry = row![].spacing(8).align_y(iced::Alignment::Center);
++                if pinned {
++                    // The App List's check mark for the same entry.
++                    entry = entry.push(
++                        cosmic::widget::icon::from_name("checkbox-checked-symbolic")
++                            .size(16)
++                            .icon()
++                            .class(cosmic::theme::Svg::custom(|theme: &cosmic::Theme| {
++                                cosmic::widget::svg::Style {
++                                    color: Some(theme.cosmic().accent_color().into()),
++                                }
++                            })),
++                    );
++                }
++                content = content.push(
++                    menu_button(entry.push(cosmic::widget::text::body(fl!("pin-tray"))))
++                        .on_press(Message::MenuTrayPin(handle.clone(), !pinned)),
++                );
++            }
+             content = content.push(menu_divider());
+             content = content.push(
+                 menu_button(cosmic::widget::text::body(fl!("close-window")))
+@@ -1085,6 +1109,14 @@ impl Minimize {
+         self.core.applet.popup_container(content).into()
+     }
+ 
++    /// Whether `id`, an entry of the App List's pinned apps, is `entry`'s app. Looks the id up as
++    /// the App List does.
++    fn is_tray_id(&self, id: &str, entry: &fde::DesktopEntry) -> bool {
++        id == entry.id()
++            || fde::find_app_by_id(&self.desktop_entries, fde::unicase::Ascii::new(id))
++                .is_some_and(|found| found.id() == entry.id())
++    }
++
+     // Cache all desktop entries to use when new apps are added to the dock.
+     fn update_desktop_entries(&mut self) {
+         self.desktop_entries = fde::Iter::new(fde::default_paths())
+@@ -1109,6 +1141,8 @@ enum Message {
+     MenuPage(MenuPage),
+     /// Menu entry: pin the app id to a workspace for Workspace Keeper, or unpin it with `None`.
+     MenuPin(String, Option<String>),
++    /// Menu entry: pin the window's app to the app tray, or unpin it.
++    MenuTrayPin(ExtForeignToplevelHandleV1, bool),
+     Closed(window::Id),
+     PreviewEnter(ExtForeignToplevelHandleV1),
+     PreviewLeave(ExtForeignToplevelHandleV1),
+@@ -1408,6 +1442,22 @@ impl cosmic::Application for Minimize {
+                         !app_id.is_empty() && pins::path().is_some() && pins::keeper_installed()
+                     })
+                     .map(|app_id| self.pins_file.value.get(app_id).cloned());
++                self.menu_tray_pin = self
++                    .apps
++                    .iter()
++                    .find(|a| a.toplevel_info.foreign_toplevel == handle)
++                    .filter(|a| !a.toplevel_info.app_id.is_empty())
++                    .and_then(|a| {
++                        match tray_pin::config().and_then(|config| tray_pin::read(&config)) {
++                            Ok(ids) => {
++                                Some(ids.iter().any(|id| self.is_tray_id(id, &a.desktop_entry)))
++                            }
++                            Err(err) => {
++                                tracing::error!("cannot read the app tray's pinned apps: {err}");
++                                None
++                            }
++                        }
++                    });
+                 return cosmic::surface::surface_task(cosmic::surface::action::app_popup(
+                     |_| Default::default(),
+                     move |app: &mut Self| {
+@@ -1509,6 +1559,22 @@ impl cosmic::Application for Minimize {
+                 self.pins_file.reload(true);
+                 return self.close_menu();
+             }
++            Message::MenuTrayPin(handle, pinned) => {
++                if let Some(app) = self
++                    .apps
++                    .iter()
++                    .find(|a| a.toplevel_info.foreign_toplevel == handle)
++                {
++                    let entry = &app.desktop_entry;
++                    let is_app = |id: &str| self.is_tray_id(id, entry);
++                    if let Err(err) = tray_pin::config()
++                        .and_then(|config| tray_pin::write(&config, entry.id(), is_app, pinned))
++                    {
++                        tracing::error!("cannot pin {} to the app tray: {err}", entry.id());
++                    }
++                }
++                return self.close_menu();
++            }
+             Message::PinsTick => {
+                 self.pins_file.reload(false);
+             }
+diff --git a/cosmic-applet-minimize/src/tray_pin.rs b/cosmic-applet-minimize/src/tray_pin.rs
+new file mode 100644
+index 00000000..f473eac3
+--- /dev/null
++++ b/cosmic-applet-minimize/src/tray_pin.rs
+@@ -0,0 +1,131 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! The App List's `favorites`: the apps pinned to the app tray. The App List hides an app while its
++//! window is in the taskbar, and with it its own "Pin to app tray" entry, so the window menu edits
++//! the same list. The App List watches its config and follows at once.
++
++use cosmic::cosmic_config::{Config, ConfigGet, ConfigSet, Error};
++
++const APP_LIST_ID: &str = "com.system76.CosmicAppList";
++const APP_LIST_VERSION: u64 = 1;
++const FAVORITES: &str = "favorites";
++
++pub fn config() -> Result<Config, Error> {
++    Config::new(APP_LIST_ID, APP_LIST_VERSION)
++}
++
++/// The pinned ids, the system's default ones while the user has no list. An error means that the
++/// list is there but cannot be read.
++pub fn read(config: &Config) -> Result<Vec<String>, Error> {
++    match config.get(FAVORITES) {
++        Err(err) if !err.is_err() => Ok(Vec::new()),
++        result => result,
++    }
++}
++
++/// `favorites` with the app pinned (added at the end) or not. `is_app` tells whether an id of the
++/// list is the app: one app can be listed under its app id or its desktop entry's id.
++fn set(
++    mut favorites: Vec<String>,
++    id: &str,
++    is_app: impl Fn(&str) -> bool,
++    pinned: bool,
++) -> Vec<String> {
++    if !pinned {
++        favorites.retain(|favorite| !is_app(favorite));
++    } else if !favorites.iter().any(|favorite| is_app(favorite)) {
++        favorites.push(id.to_owned());
++    }
++    favorites
++}
++
++/// Pins or unpins the app in the list as it is now. Writes nothing when the list cannot be read,
++/// so that a damaged file does not cost the other pins.
++pub fn write(
++    config: &Config,
++    id: &str,
++    is_app: impl Fn(&str) -> bool,
++    pinned: bool,
++) -> Result<(), Error> {
++    let old = read(config)?;
++    let new = set(old.clone(), id, is_app, pinned);
++    if new == old {
++        return Ok(());
++    }
++    config.set(FAVORITES, new)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const MAIL: &str = "org.example.Mail";
++
++    /// The mail app is also known as `mail`.
++    fn is_mail(id: &str) -> bool {
++        id == MAIL || id == "mail"
++    }
++
++    fn list(ids: &[&str]) -> Vec<String> {
++        ids.iter().map(|id| (*id).to_owned()).collect()
++    }
++
++    /// A config in an own directory, removed at the end.
++    struct Temp(std::path::PathBuf, Config);
++
++    impl Temp {
++        fn new(name: &str) -> Self {
++            let dir = std::env::temp_dir().join(format!("tray-pin-{name}-{}", std::process::id()));
++            let config =
++                Config::with_custom_path(APP_LIST_ID, APP_LIST_VERSION, dir.clone()).unwrap();
++            Self(dir, config)
++        }
++
++        fn file(&self) -> std::path::PathBuf {
++            self.0.join(format!(
++                "cosmic/{APP_LIST_ID}/v{APP_LIST_VERSION}/{FAVORITES}"
++            ))
++        }
++    }
++
++    impl Drop for Temp {
++        fn drop(&mut self) {
++            let _ = std::fs::remove_dir_all(&self.0);
++        }
++    }
++
++    #[test]
++    fn pins_at_the_end_once() {
++        let files = list(&["files"]);
++        assert_eq!(set(files, MAIL, is_mail, true), list(&["files", MAIL]));
++        // Already pinned under its other id.
++        let pinned = list(&["mail", "files"]);
++        assert_eq!(set(pinned.clone(), MAIL, is_mail, true), pinned);
++    }
++
++    #[test]
++    fn unpins_every_id_of_the_app_and_keeps_the_order() {
++        let pinned = list(&["web", "mail", "files", MAIL]);
++        assert_eq!(set(pinned, MAIL, is_mail, false), list(&["web", "files"]));
++    }
++
++    #[test]
++    fn pin_and_unpin_are_written_for_the_app_list() {
++        let temp = Temp::new("write");
++        temp.1.set(FAVORITES, list(&["web", "files"])).unwrap();
++        write(&temp.1, MAIL, is_mail, true).unwrap();
++        assert_eq!(read(&temp.1).unwrap(), list(&["web", "files", MAIL]));
++        write(&temp.1, MAIL, is_mail, false).unwrap();
++        assert_eq!(read(&temp.1).unwrap(), list(&["web", "files"]));
++    }
++
++    #[test]
++    fn a_damaged_list_is_left_alone() {
++        let temp = Temp::new("damaged");
++        temp.1.set(FAVORITES, list(&["web"])).unwrap();
++        std::fs::write(temp.file(), "[\"web\", ").unwrap();
++        assert!(read(&temp.1).is_err());
++        assert!(write(&temp.1, MAIL, is_mail, true).is_err());
++        assert_eq!(std::fs::read_to_string(temp.file()).unwrap(), "[\"web\", ");
++    }
++}
