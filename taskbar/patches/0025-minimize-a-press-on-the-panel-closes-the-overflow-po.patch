@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Wed, 11 Nov 2026 10:57:39 +0100
-Subject: [PATCH 25/47] minimize: a press on the panel closes the overflow
+Subject: [PATCH 25/49] minimize: a press on the panel closes the overflow
  popup
 
 Upstream left CloseOverflowPopup as todo!(), so pressing the taskbar while

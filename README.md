@@ -4,7 +4,8 @@ Website: [jwillmer.github.io/cosmic-ext-desktop-extras](https://jwillmer.github.
 Blog posts: [why and how it was built](https://jwillmer.de/blog/projects/cosmic-desktop-extras.html) ·
 [the Text Editor](https://jwillmer.de/blog/projects/cosmic-text-editor.html) ·
 [writing Markdown in the Text Editor](https://jwillmer.de/blog/projects/cosmic-text-editor-writing-markdown.html) ·
-[Find like Notepad++ and folder icons](https://jwillmer.de/blog/projects/cosmic-text-editor-find-and-folder-icons.html)
+[Find like Notepad++ and folder icons](https://jwillmer.de/blog/projects/cosmic-text-editor-find-and-folder-icons.html) ·
+[a transfer queue for Files](https://jwillmer.de/blog/projects/cosmic-files-transfer-queue.html)
 
 A Windows-style taskbar and a Markdown notes editor for the COSMIC™ desktop on Pop!_OS, plus a
 few small helpers.
@@ -36,8 +37,8 @@ Pick the tools you want; each one installs on its own and uninstalls back to sto
 
 One button per window on the current workspace, with icon, title and a second line that tells you
 something: "3 tabs", the song that is playing, "4 unread". Live preview on hover, middle-click to
-close, right-click to move a window to another workspace or to pin its app there (a small pin
-marks pinned apps). The dock stops showing the same apps
+close, right-click to move a window to another workspace, to pin its app there (a small pin
+marks pinned apps) or to pin the app to the app tray. The dock stops showing the same apps
 twice.
 
 [![Taskbar close-up](docs/media/taskbar.svg)](taskbar/README.md)

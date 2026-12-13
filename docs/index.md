@@ -33,7 +33,7 @@ Pick the tools you want; each one installs on its own and uninstalls back to sto
 
 One button per window on the current workspace, with icon, title and a second line that tells you
 something: "3 tabs", the song that is playing, "4 unread". Middle-click to close, right-click to
-pin an app to a workspace. The dock stops showing the same apps twice.
+pin an app to a workspace or to the app tray. The dock stops showing the same apps twice.
 
 ![Taskbar close-up](media/taskbar.svg)
 

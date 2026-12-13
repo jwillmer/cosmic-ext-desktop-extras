@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Wed, 11 Nov 2026 11:38:14 +0100
-Subject: [PATCH 30/47] minimize: watch for firefox profile folders created
+Subject: [PATCH 30/49] minimize: watch for firefox profile folders created
  later
 
 A Firefox profile base (~/.config/mozilla/firefox, ~/.mozilla/firefox,

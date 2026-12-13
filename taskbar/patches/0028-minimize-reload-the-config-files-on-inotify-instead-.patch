@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Wed, 11 Nov 2026 11:35:02 +0100
-Subject: [PATCH 28/47] minimize: reload the config files on inotify instead of
+Subject: [PATCH 28/49] minimize: reload the config files on inotify instead of
  every 2 s
 
 The ignore, detail and sizes files were stat'ed every 2 s, so an edit

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Tue, 10 Nov 2026 17:39:55 +0100
-Subject: [PATCH 01/47] minimize: per-workspace taskbar
+Subject: [PATCH 01/49] minimize: per-workspace taskbar
 
 Workspace filter, icon + title items, hover live preview, window menu,
 middle-click close, Firefox and COSMIC Terminal tab counts, ignore list.

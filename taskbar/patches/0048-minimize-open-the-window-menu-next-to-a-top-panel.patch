@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jens Willmer <info@jwillmer.de>
+Date: Sun, 13 Dec 2026 02:14:33 +0100
+Subject: [PATCH 48/49] minimize: open the window menu next to a top panel
+
+The menu was placed below a box as tall as the window item is long, so
+on a top panel it opened more than 100 px below the panel. The box is
+now as tall as the panel.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
+index 785742e6..ab742ca4 100644
+--- a/cosmic-applet-minimize/src/lib.rs
++++ b/cosmic-applet-minimize/src/lib.rs
+@@ -1455,11 +1455,17 @@ impl cosmic::Application for Minimize {
+                             }
+                         } else {
+                             match app.core.applet.anchor {
++                                // As tall as the panel, not as long as the item: on a top panel the
++                                // menu opens below this box.
+                                 PanelAnchor::Top | PanelAnchor::Bottom => iced::Rectangle {
+                                     x: offset,
+                                     y: 0,
+                                     width: item_len,
+-                                    height: item_len,
++                                    height: {
++                                        let (_, cross_padding) =
++                                            app.core.applet.suggested_padding(false);
++                                        (size + 2 * cross_padding) as i32
++                                    },
+                                 },
+                                 PanelAnchor::Left | PanelAnchor::Right => iced::Rectangle {
+                                     x: 0,

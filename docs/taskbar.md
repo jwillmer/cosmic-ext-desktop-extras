@@ -75,6 +75,11 @@ groups windows by app. The patches change the minimize applet (binary
   opening on “<workspace>”" and removes the pin. The taskbar only writes the rule; Workspace
   Keeper does the moving. The entry is hidden when the window has no app id or
   `~/.local/bin/ws-keeper` is missing. See [Workspace pins](#workspace-pins).
+- "Pin to app tray" (patch 0049) is the App List's own entry, which cannot be reached while the app is
+  in the taskbar, because its icon is hidden then. It edits the same list, `favorites` in
+  `~/.config/cosmic/com.system76.CosmicAppList/v1/`, and shows the same check mark. An app pinned
+  under another id of the same desktop entry counts as pinned. If the list cannot be read, the entry is
+  hidden and nothing is written.
 - App List (patch 0005): an app icon in COSMIC's App List (pinned or running) is hidden while the
   app has a window in this taskbar, i.e. on the active workspace and not in the ignore file. It
   shows again when that window closes or moves away. Pinned order and the pinned config are
