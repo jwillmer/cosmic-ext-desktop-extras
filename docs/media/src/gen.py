@@ -1206,10 +1206,36 @@ def transfers():
     b += glyph("retry", xr, 400)
     # footer
     b += f'<rect x="12" y="476" width="{W-24}" height="72" rx="10" fill="#262626"/>'
-    b += f'<rect x="28" y="496" width="868" height="4" rx="2" fill="#6a6a6a"/><rect x="28" y="496" width="278" height="4" rx="2" fill="{ACC_TXT}"/>'
+    b += f'<rect x="28" y="496" width="868" height="4" rx="2" fill="#6a6a6a"/><rect x="28" y="496" width="556" height="4" rx="2" fill="{ACC_TXT}"/>'
     b += glyph("pause", 922, 498) + glyph("close", 956, 498)
     b += t(28, 528, 'Copying 244 items from "Summer holiday" to "Backup" (64%) · 1 waiting', 13.5) + t(W - 28, 528, "Details", 13.5, ACC_TXT, 500, "end")
     return svg(W, H, b, title="COSMIC Files with the list of transfers: one copy running with progress, speed and time left, a move of 20,000 files waiting with buttons to start it or change the order, and a failed copy with its reason and a retry button")
+
+def transfer_dialogs():
+    W, H = 1000, 500
+    b = f'<rect width="{W}" height="{H}" fill="#1b1b1b"/>'
+    def panel(x, w, h): return f'<rect x="{x}" y="24" width="{w}" height="{h}" rx="14" fill="#262626" stroke="#ffffff" stroke-opacity=".16"/>'
+    # left: after a restart
+    b += panel(24, 476, 276)
+    b += '<rect x="52" y="56" width="34" height="34" rx="5" fill="#6c7ce0" transform="rotate(45 69 73)"/>' + t(69, 81, "?", 23, "#ffffff", 700, "middle")
+    b += t(112, 70, "Continue interrupted transfers?", 19, TXT, 700) + t(112, 98, "Files that are already complete are not copied again.", 13.5)
+    for i, s in enumerate(('Copy "Alps.mkv" and 243 more to "Backup"', 'Move "Photo 1.jpg" and 19,999 more to "Archive"', 'Copy "Concert.mkv" to "USB drive"')):
+        b += t(112, 138 + i * 32, s, 14)
+    b += dialog_btn(300, 244, 72, "Later") + dialog_btn(382, 244, 94, "Continue", True)
+    # right: a new 7z archive
+    X, PW = 520, 456
+    def dropdown(x, y, w, label):
+        return (f'<rect x="{x}" y="{y}" width="{w}" height="32" rx="8" fill="#ffffff" fill-opacity=".1"/>' + t(x + 12, y + 21, label, 14)
+                + f'<path d="M{x+w-21} {y+14}l4 4 4-4" fill="none" stroke="{TXT}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>')
+    xl, w = X + 24, PW - 48
+    b += panel(X, PW, H - 48) + t(xl, 62, "Create archive", 19, TXT, 700)
+    b += t(xl, 94, "File name", 13.5) + text_input(xl, 102, w - 90, "Summer holiday") + dropdown(xl + w - 80, 102, 80, ".7z")
+    b += t(xl, 158, "Password", 13.5) + text_input(xl, 166, w, "\u2022" * 12)
+    b += checkbox(xl, 230, True) + t(xl + 24, 230, "Hide file names", 14)
+    b += t(xl, 264, "Compression level", 13.5) + dropdown(xl, 272, 120, "Normal")
+    b += t(xl, 330, "Split into files of", 13.5) + dropdown(xl, 338, 200, "4 GB (fits on FAT32)")
+    b += dialog_btn(X + PW - 188, 420, 78, "Cancel") + dialog_btn(X + PW - 102, 420, 78, "Create", True)
+    return svg(W, H, b, title="Two dialogs of COSMIC Files: one asks after a restart whether to continue three interrupted transfers, the other creates a 7z archive with a password, a compression level, a split size and hidden file names")
 
 write("hero.svg", hero()); write("social.svg", social()); write("taskbar.svg", taskbar()); write("taskbar-preview.svg", preview())
 write("taskbar-menu.svg", menus()); write("tray-colors.svg", traycol()); write("ws-keeper.svg", wsk()); write("show-desktop.svg", showd())
@@ -1217,4 +1243,4 @@ write("text-editor.svg", texteditor()); write("text-editor-changes.svg", changes
 write("text-editor-slash.svg", slash()); write("text-editor-markdown.svg", mdedit()); write("taskbar-pin.svg", wspin())
 write("text-editor-hero.svg", editor_hero()); write("taskbar-vertical.svg", vertical())
 write("text-editor-find.svg", find()); write("text-editor-find-all.svg", find_all()); write("text-editor-find-in-files.svg", find_files())
-write("files-folder-icon.svg", folder_icon()); write("files-transfers.svg", transfers())
+write("files-folder-icon.svg", folder_icon()); write("files-transfers.svg", transfers()); write("files-dialogs.svg", transfer_dialogs())

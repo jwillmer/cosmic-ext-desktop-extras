@@ -45,6 +45,8 @@ Files window asks whether to continue. Files that are complete are not copied ag
 was cut off starts again from its beginning. The last 50 finished transfers stay in the list until
 you clear it.
 
+![Two dialogs of COSMIC Files: one asks whether to continue interrupted transfers, the other creates a 7z archive with a password, compression level and split size](../docs/media/files-dialogs.svg)
+
 **Check copies (CRC).** Off by default. When on, Files reads every copy back from the drive and
 compares it with the original. A copy that differs is removed and the original is kept. This takes
 longer, because every file is read a second time.
@@ -56,7 +58,8 @@ menu can do more:
 
 - **Extract** also opens 7z (with split `.7z.001` files), RAR and ISO files.
 - **Test archive** reads an archive and names the files that are broken.
-- **Compress** offers `.7z` with a password, hidden file names, a compression level and a split size.
+- **Compress** offers `.7z` with a password, hidden file names, a compression level and a split size
+  (the right dialog in the picture above).
 
 Without 7-Zip these entries are missing and zip and tar work as before.
 

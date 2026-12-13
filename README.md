@@ -67,6 +67,8 @@ windows.
 and can be checked against the originals. Files also opens, tests and creates 7z archives
 ([more](files-tabs/README.md#transfer-queue)).
 
+[![The list of transfers in COSMIC Files: a running copy with progress, speed and time left, a waiting move of 20,000 files, and a failed copy with its reason](docs/media/files-transfers.svg)](files-tabs/README.md#transfer-queue)
+
 **Folder icons in Files.** The patched Files also shows a folder's own icon, set in a small
 `.directory` file inside the folder (as in KDE's Dolphin). It comes with a code folder icon for
 your projects folder.
@@ -296,6 +298,10 @@ requests instead. Add a 👍 or your use case if you want them too:
 | Show and convert line endings | [cosmic-edit #542](https://github.com/pop-os/cosmic-edit/issues/542) |
 | Ask before overwriting a file changed on disk | [cosmic-edit #660](https://github.com/pop-os/cosmic-edit/issues/660) |
 | Column (block) selection | [cosmic-edit #661](https://github.com/pop-os/cosmic-edit/issues/661) |
+| Speed and time left for copies and moves in Files | [cosmic-files #1283](https://github.com/pop-os/cosmic-files/issues/1283) |
+| Say which file could not be copied, and why | [cosmic-files #998](https://github.com/pop-os/cosmic-files/issues/998) |
+| A list of transfers that survives a restart | [cosmic-files #2189](https://github.com/pop-os/cosmic-files/issues/2189) (asks for more than this repo does) |
+| 7z and RAR archives in Files | [cosmic-files #1009](https://github.com/pop-os/cosmic-files/issues/1009) |
 | A folder's own icon in Files | [cosmic-files #591](https://github.com/pop-os/cosmic-files/issues/591), [cosmic-files #1427](https://github.com/pop-os/cosmic-files/issues/1427) ([how this repo does it](https://github.com/pop-os/cosmic-files/issues/1427#issuecomment-7047608235)) |
 
 Overview for the COSMIC community: [Show and tell discussion](https://github.com/pop-os/cosmic-epoch/discussions/4002).
