@@ -1,5 +1,8 @@
 # Files: tab counts, transfer queue, 7z archives
 
+Blog posts: [a transfer queue for COSMIC Files](https://jwillmer.de/blog/projects/cosmic-files-transfer-queue.html) ·
+[folders with their own icons](https://jwillmer.de/blog/projects/cosmic-text-editor-find-and-folder-icons.html)
+
 Lets the [Taskbar](../taskbar/README.md) show what each COSMIC Files window holds: "2 tabs" when
 it has several tabs, or "14 items" for the folder you are looking at when it has one.
 
