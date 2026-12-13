@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Sat, 12 Dec 2026 17:13:45 +0100
+Subject: [PATCH 09/15] Keep zip extraction inside its folder, ask again for
+ passwords on retry
+
+A zip could bring a link and then write through it to any place. Failed operations do not keep
+their password, so a retry asks for it instead of running without one.
+
+diff --git a/src/app.rs b/src/app.rs
+index 3c0c1fa..51f3ecc 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1317,6 +1317,12 @@ impl App {
+ 
+     /// Runs a failed operation again. A copy or move continues where it stopped.
+     fn retry_operation(&mut self, id: u64) -> Task<Message> {
++        // Passwords are not kept, so ask again instead of running without one.
++        if let Some((operation, ..)) = self.failed_operations.get(&id)
++            && let Some(page) = operation.ask_password_again(id)
++        {
++            return self.push_dialog(page, Some(self.dialog_text_input.clone()));
++        }
+         let Some((operation, controller, _)) = self.failed_operations.remove(&id) else {
+             return Task::none();
+         };
+diff --git a/src/archive.rs b/src/archive.rs
+index 2f91888..e540db4 100644
+--- a/src/archive.rs
++++ b/src/archive.rs
+@@ -152,6 +152,21 @@ fn zip_extract<R: io::Read + io::Seek, P: AsRef<Path>>(
+         Ok(())
+     }
+ 
++    /// Refuses an entry whose path goes through a link that came with the archive: the link may
++    /// lead out of the folder.
++    fn check_no_link(directory: &Path, path: &Path) -> Result<(), ZipError> {
++        let is_link = path
++            .ancestors()
++            .take_while(|path| *path != directory)
++            .any(|path| fs::symlink_metadata(path).is_ok_and(|data| data.is_symlink()));
++        if is_link {
++            return Err(ZipError::InvalidArchive(
++                format!("{} is below or replaces a link", path.display()).into(),
++            ));
++        }
++        Ok(())
++    }
++
+     let mut buffer = vec![0; 4 * 1024 * 1024];
+     let total_files = archive.len();
+     let mut dirty_fds = Vec::with_capacity(total_files);
+@@ -180,8 +195,12 @@ fn zip_extract<R: io::Read + io::Seek, P: AsRef<Path>>(
+             .ok_or(ZipError::InvalidArchive("Invalid file path".into()))?;
+ 
+         let outpath = directory.as_ref().join(filepath);
++        check_no_link(directory.as_ref(), &outpath)?;
+ 
+-        if let Some(last_modified) = file.last_modified() {
++        // Setting the time of a link would change the file it leads to
++        if !file.is_symlink()
++            && let Some(last_modified) = file.last_modified()
++        {
+             files_by_last_modified.push((outpath.clone(), last_modified));
+         }
+ 
+diff --git a/src/operation/mod.rs b/src/operation/mod.rs
+index 064a839..1a580bd 100644
+--- a/src/operation/mod.rs
++++ b/src/operation/mod.rs
+@@ -736,6 +736,35 @@ impl Operation {
+         )
+     }
+ 
++    /// The dialog that asks for the password of a failed operation that had one.
++    pub fn ask_password_again(&self, id: u64) -> Option<DialogPage> {
++        match self {
++            Self::Compress {
++                paths,
++                to,
++                archive_type,
++                password: Some(_),
++            } => {
++                let name = to.file_name()?.to_string_lossy();
++                Some(DialogPage::Compress {
++                    paths: paths.clone().into_boxed_slice(),
++                    to: to.parent()?.to_path_buf(),
++                    name: name
++                        .strip_suffix(archive_type.extension())
++                        .unwrap_or(&name)
++                        .to_string(),
++                    archive_type: *archive_type,
++                    password: Some(String::new()),
++                })
++            }
++            _ if self.had_password() => Some(DialogPage::ExtractPassword {
++                id,
++                password: String::new(),
++            }),
++            _ => None,
++        }
++    }
++
+     /// Failed operations are shown and kept, their passwords must not be. An empty one stays.
+     pub fn without_password(mut self) -> Self {
+         if let Self::Compress { password, .. }
+@@ -1652,4 +1681,56 @@ mod tests {
+ 
+         Ok(())
+     }
++
++    #[test(compio::test)]
++    async fn zip_cannot_write_through_its_links() -> Result<(), Box<dyn std::error::Error>> {
++        for (link, target) in [
++            ("link", "../outside"),
++            ("link", "/"),
++            ("link/x", "../outside/x"),
++        ] {
++            let fs = tempdir()?;
++            let outside = fs.path().join("outside");
++            fs::create_dir(&outside)?;
++            let archive_path = fs.path().join("archive.zip");
++            let mut archive = zip::ZipWriter::new(File::create(&archive_path)?);
++            let options = zip::write::SimpleFileOptions::default();
++            archive.add_symlink(link, target, options)?;
++            archive.start_file("link/./x", options)?;
++            archive.write_all(b"x")?;
++            archive.finish()?;
++
++            let (tx, _rx) = mpsc::channel(1);
++            let result = Operation::Extract {
++                paths: Box::new([archive_path]),
++                to: fs.path().to_path_buf(),
++                password: None,
++            }
++            .perform(&sync::Mutex::new(tx).into(), Controller::default())
++            .await;
++            assert!(result.is_err(), "{link} to {target}");
++            assert_eq!(fs::read_dir(&outside)?.count(), 0);
++        }
++        Ok(())
++    }
++
++    #[test]
++    fn retry_asks_for_a_password_that_was_not_kept() {
++        let compress = |password: Option<String>| {
++            Operation::Compress {
++                paths: vec![PathBuf::from("/a/b")],
++                to: PathBuf::from("/a/b.zip"),
++                archive_type: Default::default(),
++                password,
++            }
++            .without_password()
++        };
++        assert!(compress(None).ask_password_again(1).is_none());
++        let page = compress(Some("secret".into())).ask_password_again(1);
++        assert!(matches!(
++            page,
++            Some(DialogPage::Compress { name, password: Some(password), .. })
++                if name == "b" && password.is_empty()
++        ));
++    }
+ }

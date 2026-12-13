@@ -1,4 +1,4 @@
-# Files tab counts (technical)
+# Patched Files: tab counts, transfer queue, 7z archives (technical)
 
 Patch for COSMIC Files. Each file manager writes its window title, tab count and the item count of
 the active tab to a file, so the [taskbar](taskbar.md) can show "N tabs" or "M items" for file
@@ -56,6 +56,115 @@ Icon=folder-development
 - The hooks are three lines each in `folder_icon` and `folder_icon_symbolic` (`src/item/mod.rs`). The
   desktop icons (`cosmic-files-applet`) stay the system build and do not show these icons.
 
+## Transfer queue
+
+`src/operation/queue.rs` decides what may run. Copy, Compress, Extract, Test archive and a Move between
+mounts (`/proc/self/mountinfo`) are queued; everything else starts at once.
+
+- Order within a window: the queue, changed by "run next", "move up" and "move down". "Start now" starts an
+  operation next to the running one.
+- Between windows (each is a process): an exclusive `flock` on
+  `$XDG_RUNTIME_DIR/cosmic-files-tabs/queue.lock`, held while a queued operation runs. The kernel releases it
+  when a process dies. Who gets it next is not ordered.
+- A paused operation gives its turn to the next one, in this window or another. "Pause all" holds the queue of
+  its window.
+- Settings (cosmic-config of Files): `parallel_transfers` and `verify_transfers`, both `false`.
+
+## Continuing transfers
+
+`src/operation/transfer.rs` keeps a journal per copy or move in
+`$XDG_STATE_HOME/cosmic-files-tabs/transfers/`: `<id>.json` (what goes where, state) and `<id>.log` (one line
+per started, finished or removed file, and per complete item). The process that runs a transfer holds a `flock` on the log, so another window
+does not offer a transfer that is still running.
+
+- A file of 8 MiB or more is synced to the drive before it counts as finished. Smaller ones are
+  synced in groups of 256 or with the whole file system (see below), and read back from the drive and compared
+  on continue.
+- A move removes originals only after all copies and their folders are synced, and keeps an original that
+  changed after it was copied.
+- The log is synced about once a second, so a power loss takes at most its last second.
+- On continue, a finished file is skipped if the original still has the recorded size and time and the copy has
+  them too. A copy with another time is compared with the original. The file that was started but not finished
+  is removed and copied again, but only if it is the one this transfer created (by creation time, else because
+  its content is the beginning of the original). The same goes for an incomplete file whose log line was lost:
+  it must be newer than the transfer, and all its content the beginning of the original.
+- Removing a transfer from the list removes its incomplete file, also without the original's drive. If the
+  file system has no creation times to recognize it by, the transfer stays in the list until the drive is back.
+- A missing source or target folder, or an empty mount point, is an error ("connect the drive"), never a
+  finished transfer.
+- A continued move removes the empty folder of an item that was complete, and takes a file that already has its
+  new name (a hard link) as moved, without asking.
+- The log is read where the transfer runs, so a long one does not freeze the window. Every waiting or failed
+  transfer keeps its log open, so Files raises its limit of open files to 65,536.
+- 50 finished transfers are kept, without their logs; cancelled ones are dropped.
+
+The CRC check computes a CRC32 while copying, syncs the copy, drops it from the page cache
+(`posix_fadvise`) and reads it back. A network server can still answer from its own cache.
+
+## Small files
+
+`src/operation/small.rs` copies files up to 1 MiB ahead of the normal one-by-one copy, 16 at a time, in rounds
+of at most 256 files or 64 MiB.
+
+- It only takes the simple case. An existing target, an error, a file reached twice and two targets with
+  the same name are left to the normal copy, which asks and reports.
+- On file systems of a local disk (ext4, btrfs, xfs, f2fs, FAT, exFAT, ntfs3, bcachefs) the files are flushed
+  together by one `syncfs`, before a move removes originals. Elsewhere (network shares, FUSE), and with the
+  CRC check on, every file is synced on its own, 16 at a time.
+- Packing the files for the way was not worth it: a network share cannot unpack them at the other end, and the
+  time goes into creating and flushing each file, not into sending its data.
+
+| 1,000 files of 8 KiB, seconds | one by one | 16 at a time |
+|---|---|---|
+| SSD (ext4) | 4.3 | under 1 |
+| SSD, CRC check | 6.1 | 0.7 to 1.3 |
+| Network share (SMB) | 29.2 | 3.8 (3.1 to 4.9) |
+| Network share, CRC check | 38.3 | 4.1 (3.5 to 4.6) |
+
+Through the real window. The share with 16 at a time: average and range of four runs each, taken in turns; the
+others: one run. For files this small the check costs little, because most of the time goes into creating them.
+
+## Opening a window
+
+The sidebar shows a full or an empty trash can, and stock COSMIC Files asks the trash service (`gvfsd-trash`) for
+that about 20 times while a window opens. The window stands still for each answer, and the service looks for a
+trash folder on every mounted drive and network share each time. With many shares a window needs seconds to
+appear. `Trash::is_empty` (`src/trash/mod.rs`) now remembers the answer for 10 seconds, or until the trash reports
+a change.
+
+Time until a window shows its first picture, with 18 network shares, five runs each:
+
+| | Seconds |
+|---|---|
+| Stock COSMIC Files | 1.0 to 2.9 |
+| Remembered answer | 0.2 to 0.5 |
+
+## Lists and messages
+
+`src/operation/words.rs` (texts) and `src/operation_list.rs` (widgets) keep dialogs and the history readable with
+any number of files and operations:
+
+- Names are cut in the middle at 60 characters, paths at 100, and errors after 10 lines. Files are named as
+  "first file and 243 more".
+- A dialog lists at most 20 operations, a section of the history 100, then "and N more".
+- Failures that were not answered yet share one dialog.
+- The cause of an error is taken from the system error (drive full, no permission, read-only, connection lost,
+  too large for FAT32, ...). The technical text goes to the log.
+
+## Archives
+
+`src/sevenzip.rs` runs `7z` or `7zz` from `PATH` for 7z, RAR and ISO files, for testing, and for
+creating 7z files. Zip and tar keep the built-in code.
+
+- The password goes through standard input, never through the command line or the environment. Failed
+  operations do not keep it; a retry asks again.
+- On Linux 5.13 and later the program runs under Landlock and can only write to its output folder. Links that
+  lead out of that folder are dropped and named in the error.
+- A new archive is made in a hidden folder next to the target and renamed when complete, never over an existing
+  file. A crash can leave that `.cosmic-files-7z-*` folder behind.
+- Pause and cancel use `SIGSTOP` and `SIGKILL`.
+- The built-in zip code refuses an entry that would be written through a link from the same zip.
+
 ## Installed files
 
 `files-tabs/build.sh` (run by `./install.sh files-tabs`) installs:
@@ -86,7 +195,7 @@ not restart the panel and does not close file manager windows.
 
 ## Configuration
 
-None.
+See [the two settings](../files-tabs/README.md#settings).
 
 ## Limits
 

@@ -1,0 +1,442 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Sat, 12 Dec 2026 17:01:24 +0100
+Subject: [PATCH 06/15] Test archives for errors from the context menu
+
+Runs as a queued operation. Says when there are no errors, and names the broken files otherwise.
+Failed operations no longer keep or show the password.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01BLrpLiPgmkfEHZVNxmbkLD
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index a130af0..1104844 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -67,6 +67,17 @@ extract-incomplete =
+     Nicht alles in „{ $name }“ konnte entpackt werden. Der Rest liegt in „{ $folder }“.
+     { $details }
+ link-leads-outside = Verknüpfung ausgelassen, weil sie aus dem Ordner hinausführt: { $link } -> { $target }
++test-archive = Archiv testen
++testing-archive =
++    { $items ->
++        [one] „{ $name }“ wird
++       *[other] { $items } Archive werden
++    } getestet ({ $progress }) ...
++tested-archive =
++    Keine Fehler in { $items ->
++        [one] „{ $name }“
++       *[other] { $items } Archiven
++    } gefunden
+ password-line-break = Das Passwort darf keinen Zeilenumbruch enthalten
+ 
+ ## Dialog zum Leeren des Papierkorbs
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index b6628e7..35bee2e 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -68,6 +68,15 @@ archive-failed = "{$name}":
+ extract-incomplete = Not everything in "{$name}" could be extracted. The rest is in "{$folder}".
+     {$details}
+ link-leads-outside = Link left out because it leads outside the folder: {$link} -> {$target}
++test-archive = Test archive
++testing-archive = Testing {$items ->
++        [one] "{$name}"
++        *[other] {$items} archives
++    } ({$progress})...
++tested-archive = No errors found in {$items ->
++        [one] "{$name}"
++        *[other] {$items} archives
++    }
+ password-line-break = The password must not contain a line break
+ 
+ ## Empty Trash Dialog
+diff --git a/src/app.rs b/src/app.rs
+index adcc855..5ac96c6 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -189,6 +189,7 @@ pub enum Action {
+     TabPrev,
+     TabViewGrid,
+     TabViewList,
++    TestArchive,
+     ToggleFoldersFirst,
+     ToggleShowHidden,
+     ToggleSort(HeadingOptions),
+@@ -268,6 +269,7 @@ impl Action {
+             Self::TabPrev => Message::TabPrev,
+             Self::TabViewGrid => Message::TabView(entity_opt, tab::View::Grid),
+             Self::TabViewList => Message::TabView(entity_opt, tab::View::List),
++            Self::TestArchive => Message::TestArchive(entity_opt),
+             Self::ToggleFoldersFirst => Message::ToggleFoldersFirst,
+             Self::ToggleShowHidden => Message::ToggleShowHidden,
+             Self::ToggleSort(sort) => {
+@@ -463,6 +465,7 @@ pub enum Message {
+         Option<Vec<PathBuf>>,
+     ),
+     TabView(Option<Entity>, tab::View),
++    TestArchive(Option<Entity>),
+     TimeConfigChange(TimeConfig),
+     ToggleContextPage(ContextPage),
+     ToggleFoldersFirst,
+@@ -1548,7 +1551,7 @@ impl App {
+                 // Remove from progress
+                 self.progress_operations.remove(&id);
+                 self.failed_operations
+-                    .insert(id, (op, controller, err.to_string()));
++                    .insert(id, (op.without_password(), controller, err.to_string()));
+             }
+         }
+         self.start_next_operation();
+@@ -3438,6 +3441,10 @@ impl Application for App {
+                                     paths: paths.clone(),
+                                     password: Some(password),
+                                 },
++                                Operation::TestArchive { paths, .. } => Operation::TestArchive {
++                                    paths: paths.clone(),
++                                    password: Some(password),
++                                },
+                                 _ => unreachable!(),
+                             };
+                             tasks.push(self.operation(new_op));
+@@ -5060,6 +5067,12 @@ impl Application for App {
+                     }
+                 }
+             }
++            Message::TestArchive(entity_opt) => {
++                return self.operation(Operation::TestArchive {
++                    paths: self.selected_paths(entity_opt).collect(),
++                    password: None,
++                });
++            }
+             Message::TabView(entity_opt, view) => {
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 if let Some(tab) = self.tab_model.data_mut::<Tab>(entity) {
+@@ -5957,7 +5970,7 @@ impl Application for App {
+                 //TODO: nice description of error
+                 widget::dialog()
+                     .title("Failed operation")
+-                    .body(format!("{operation:#?}\n{err}"))
++                    .body(operation.failed_text(err))
+                     .icon(icon::from_name("dialog-error").size(64))
+                     .primary_action(
+                         widget::button::suggested(fl!("retry")).on_press(Message::DialogComplete),
+@@ -5993,7 +6006,7 @@ impl Application for App {
+                 let errors: Vec<String> = ids
+                     .iter()
+                     .filter_map(|id| match self.failed_operations.get(id) {
+-                        Some((operation, _, err)) => Some(format!("{operation:#?}\n{err}")),
++                        Some((operation, _, err)) => Some(operation.failed_text(err)),
+                         _ => None,
+                     })
+                     .collect();
+@@ -6023,8 +6036,11 @@ impl Application for App {
+                         .id(self.dialog_text_input.clone()),
+                 )
+                 .primary_action(
+-                    widget::button::suggested(fl!("extract-here"))
+-                        .on_press(Message::DialogComplete),
++                    widget::button::suggested(match self.failed_operations.get(id) {
++                        Some((Operation::TestArchive { .. }, ..)) => fl!("test-archive"),
++                        _ => fl!("extract-here"),
++                    })
++                    .on_press(Message::DialogComplete),
+                 )
+                 .secondary_action(
+                     widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
+diff --git a/src/menu.rs b/src/menu.rs
+index 19e956e..fb72033 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -227,6 +227,9 @@ pub fn context_menu(
+                 if selected_types.is_empty() {
+                     children.push(menu_item(fl!("extract-here"), Action::ExtractHere));
+                     children.push(menu_item(fl!("extract-to"), Action::ExtractTo));
++                    if crate::sevenzip::program().is_some() {
++                        children.push(menu_item(fl!("test-archive"), Action::TestArchive));
++                    }
+                 }
+                 children.push(menu_item(fl!("compress"), Action::Compress));
+                 children.push(menu::Item::Divider);
+diff --git a/src/operation/mod.rs b/src/operation/mod.rs
+index c67d416..335ce14 100644
+--- a/src/operation/mod.rs
++++ b/src/operation/mod.rs
+@@ -464,6 +464,11 @@ pub enum Operation {
+         path: PathBuf,
+         mode: u32,
+     },
++    /// Check archives for errors
++    TestArchive {
++        paths: Box<[PathBuf]>,
++        password: Option<String>,
++    },
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -602,6 +607,12 @@ impl Operation {
+                     mode = format!("{:#03o}", mode)
+                 )
+             }
++            Self::TestArchive { paths, .. } => fl!(
++                "testing-archive",
++                items = paths.len(),
++                name = paths.first().map_or("".into(), |path| file_name(path)),
++                progress = progress()
++            ),
+         }
+     }
+ 
+@@ -683,9 +694,34 @@ impl Operation {
+                     mode = format!("{:#03o}", mode)
+                 )
+             }
++            Self::TestArchive { paths, .. } => fl!(
++                "tested-archive",
++                items = paths.len(),
++                name = paths.first().map_or("".into(), |path| file_name(path))
++            ),
++        }
++    }
++
++    /// The message for an operation that failed.
++    pub fn failed_text(&self, err: &str) -> String {
++        match self {
++            // The error says everything there is to know.
++            Self::TestArchive { .. } => err.to_string(),
++            _ => format!("{self:#?}\n{err}"),
+         }
+     }
+ 
++    /// Failed operations are shown and kept, their passwords must not be.
++    pub fn without_password(mut self) -> Self {
++        if let Self::Compress { password, .. }
++        | Self::Extract { password, .. }
++        | Self::TestArchive { password, .. } = &mut self
++        {
++            *password = None;
++        }
++        self
++    }
++
+     pub const fn show_progress_notification(&self) -> bool {
+         // Long running operations show a progress notification
+         match self {
+@@ -697,7 +733,8 @@ impl Operation {
+             | Self::Extract { .. }
+             | Self::Move { .. }
+             | Self::PermanentlyDelete { .. }
+-            | Self::Restore { .. } => true,
++            | Self::Restore { .. }
++            | Self::TestArchive { .. } => true,
+             Self::NewFile { .. }
+             | Self::NewFolder { .. }
+             | Self::RemoveFromRecents { .. }
+@@ -712,6 +749,7 @@ impl Operation {
+             Self::Compress { .. } => Some(self.completed_text()),
+             Self::Delete { .. } => Some(self.completed_text()),
+             Self::Extract { .. } => Some(self.completed_text()),
++            Self::TestArchive { .. } => Some(self.completed_text()),
+             //TODO: more toasts
+             _ => None,
+         }
+@@ -1240,6 +1278,12 @@ impl Operation {
+                 .map_err(|e| OperationError::from_err(e, &controller))?;
+                 Ok(OperationSelection::default())
+             }
++            Self::TestArchive { paths, password } => compio::runtime::spawn_blocking(move || {
++                crate::sevenzip::test(&paths, password.as_deref(), &controller)
++                    .map(|()| OperationSelection::default())
++            })
++            .await
++            .map_err(wrap_compio_spawn_error)?,
+             Self::SetPermissions { path, mode } => {
+                 controller
+                     .check()
+diff --git a/src/operation/queue.rs b/src/operation/queue.rs
+index 524fde9..7372808 100644
+--- a/src/operation/queue.rs
++++ b/src/operation/queue.rs
+@@ -180,7 +180,10 @@ impl Slot {
+ /// file system) always start at once.
+ pub fn is_queued(operation: &Operation) -> bool {
+     match operation {
+-        Operation::Compress { .. } | Operation::Copy { .. } | Operation::Extract { .. } => true,
++        Operation::Compress { .. }
++        | Operation::Copy { .. }
++        | Operation::Extract { .. }
++        | Operation::TestArchive { .. } => true,
+         Operation::Move { paths, to, .. } => {
+             let mounts = fs::read_to_string("/proc/self/mountinfo")
+                 .map(|s| mount_points(&s))
+@@ -361,6 +364,10 @@ mod tests {
+             paths: vec![PathBuf::from("/a")],
+             to: PathBuf::from("/b"),
+         }));
++        assert!(is_queued(&Operation::TestArchive {
++            paths: Box::new([PathBuf::from("/a.7z")]),
++            password: None,
++        }));
+         assert!(!is_queued(&Operation::Rename {
+             from: PathBuf::from("/a"),
+             to: PathBuf::from("/b"),
+diff --git a/src/sevenzip.rs b/src/sevenzip.rs
+index 604c6ec..74cbca1 100644
+--- a/src/sevenzip.rs
++++ b/src/sevenzip.rs
+@@ -199,6 +199,42 @@ pub fn extract(
+     ))
+ }
+ 
++/// Checks archives of every supported type without extracting them.
++pub fn test(
++    archives: &[PathBuf],
++    password: Option<&str>,
++    controller: &Controller,
++) -> Result<(), OperationError> {
++    let from_io = |err: io::Error| OperationError::from_err(err, controller);
++    let mut broken = Vec::new();
++    for archive in archives {
++        let archive = std::path::absolute(archive).map_err(from_io)?;
++        controller.set_progress(0.0);
++        let outcome = run(
++            Job {
++                args: command_args("t", &[], &archive),
++                dir: archive.parent().unwrap_or(Path::new("/")),
++                password: password.filter(|password| !password.is_empty()),
++                writable: None,
++            },
++            controller,
++        )?;
++        match outcome.problem() {
++            None => (),
++            // The dialog asks for the password and the test starts again.
++            Some(Problem::PasswordRequired) => {
++                return Err(Problem::PasswordRequired.into_error(&archive, controller));
++            }
++            Some(problem) => broken.push(problem.describe(&archive)),
++        }
++    }
++    if broken.is_empty() {
++        Ok(())
++    } else {
++        Err(generic(broken.join("\n\n"), controller))
++    }
++}
++
+ /// The program prints the system's error number next to its translated text.
+ fn is_disk_full(errors: &str) -> bool {
+     errors.lines().any(|line| {
+@@ -426,28 +462,31 @@ impl Outcome {
+ 
+ impl Problem {
+     fn into_error(self, archive: &Path, controller: &Controller) -> OperationError {
+-        let name = archive.file_name().unwrap_or_default().to_string_lossy();
+         match self {
+             Self::PasswordRequired => {
+                 OperationError::from_kind(OperationErrorType::PasswordRequired, controller)
+             }
++            problem => generic(problem.describe(archive), controller),
++        }
++    }
++
++    fn describe(&self, archive: &Path) -> String {
++        let name = archive.file_name().unwrap_or_default().to_string_lossy();
++        match self {
++            Self::PasswordRequired => fl!("extract-password-required"),
+             Self::UnsupportedMethod => {
+                 let is_rar = archive
+                     .extension()
+                     .is_some_and(|ext| ext.eq_ignore_ascii_case("rar"));
+-                generic(
+-                    if is_rar {
+-                        fl!("archive-rar-missing", name = name)
+-                    } else {
+-                        fl!("archive-method-unsupported", name = name)
+-                    },
+-                    controller,
+-                )
++                if is_rar {
++                    fl!("archive-rar-missing", name = name)
++                } else {
++                    fl!("archive-method-unsupported", name = name)
++                }
++            }
++            Self::Warning(details) | Self::Failed(details) => {
++                fl!("archive-failed", name = name, details = details)
+             }
+-            Self::Warning(details) | Self::Failed(details) => generic(
+-                fl!("archive-failed", name = name, details = details),
+-                controller,
+-            ),
+         }
+     }
+ }
+diff --git a/src/sevenzip/tests.rs b/src/sevenzip/tests.rs
+index 1602f08..80ba2bf 100644
+--- a/src/sevenzip/tests.rs
++++ b/src/sevenzip/tests.rs
+@@ -3,6 +3,7 @@
+ use std::time::Instant;
+ 
+ use super::*;
++use crate::operation::Operation;
+ 
+ const PASSWORD: &str = " pässwörd \"$x\\ ";
+ 
+@@ -632,3 +633,55 @@ fn extracts_split_archive() {
+     ));
+     assert!(!out.exists());
+ }
++
++#[test]
++fn tests_archives_of_every_type() {
++    require_program!();
++    let dir = tempfile::tempdir().unwrap();
++    let dir = dir.path();
++    fs::write(dir.join("a.bin"), noise(10_000)).unwrap();
++    pack(dir, "a.7z", &["-mx0"], &["a.bin"], "");
++    pack(dir, "a.zip", &["-mx0"], &["a.bin"], "");
++    pack(dir, "a.tar", &[], &["a.bin"], "");
++    pack(dir, "a.tgz", &[], &["a.tar"], "");
++    let before = names(dir);
++    let good: Vec<_> = ["a.7z", "a.zip", "a.tar", "a.tgz"]
++        .map(|n| dir.join(n))
++        .into();
++    test(&good, None, &Controller::default()).unwrap();
++
++    // Every broken archive is named, with the broken file in it.
++    for name in ["a.7z", "a.zip"] {
++        let mut bytes = fs::read(dir.join(name)).unwrap();
++        bytes[5000] ^= 0xff;
++        fs::write(dir.join(name), bytes).unwrap();
++    }
++    let text = message(test(&good, None, &Controller::default()));
++    assert!(text.contains("a.7z"), "{text}");
++    assert!(text.contains("a.zip"), "{text}");
++    assert!(!text.contains("a.tar"), "{text}");
++    assert_eq!(text.matches("CRC Failed : a.bin").count(), 2, "{text}");
++    assert_eq!(names(dir), before);
++
++    pack(dir, "p.7z", &["-p", "-mhe=on"], &["a.bin"], "pw\n");
++    let encrypted = [dir.join("p.7z")];
++    assert_password_required(test(&encrypted, None, &Controller::default()));
++    assert_password_required(test(&encrypted, Some("no"), &Controller::default()));
++    test(&encrypted, Some("pw"), &Controller::default()).unwrap();
++}
++
++#[test]
++fn failed_operations_do_not_show_the_password() {
++    let operation = Operation::Extract {
++        paths: Box::new([PathBuf::from("a.7z")]),
++        to: PathBuf::from("/"),
++        password: Some("hidden".into()),
++    };
++    assert!(operation.failed_text("x").contains("hidden"));
++    assert!(
++        !operation
++            .without_password()
++            .failed_text("x")
++            .contains("hidden")
++    );
++}

@@ -62,6 +62,12 @@ for COSMIC Files windows. The patched Files also gives a folder its own icon, wi
 icon for your projects. The patched Terminal can copy a mouse selection straight to the clipboard
 (optional).
 
+**Transfer queue in Files.** Copies and moves run one after the other, with speed and time left. They continue
+after a crash or a restart, and can be checked against the originals. Files also opens, tests and creates 7z
+archives.
+
+![The list of transfers in COSMIC Files: a running copy with progress, speed and time left, a waiting move of 20,000 files, and a failed copy with its reason](media/files-transfers.svg)
+
 ![COSMIC Files on the home folder: the standard folders with their icons, and projects with the code folder icon](media/files-folder-icon.svg)
 
 [Terminal](https://github.com/jwillmer/cosmic-ext-desktop-extras/blob/main/terminal-tabs/README.md) ·

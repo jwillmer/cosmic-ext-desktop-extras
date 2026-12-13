@@ -1,0 +1,592 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Sun, 13 Dec 2026 00:14:01 +0100
+Subject: [PATCH 14/15] Leave no unmarked incomplete files after a power loss
+ or a missing drive
+
+- Write the log of a transfer to the disk once a second, and recognize an incomplete file it does not name.
+- Removing a transfer from the list also removes its incomplete file when the original's drive is not
+  connected. If it cannot tell, the transfer stays in the list.
+- A folder move with a skipped file ends as done instead of failed.
+- A finished file that was changed since is compared before the original is removed.
+- Empty the log of a finished transfer.
+
+diff --git a/src/app.rs b/src/app.rs
+index 3b6b2e4..f382f02 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -3549,7 +3549,10 @@ impl Application for App {
+                             }
+                         }
+                         DialogPage::ExtractPassword { id, password } => {
+-                            let (operation, _, _err) = self.failed_operations.get(&id).unwrap();
++                            let Some((operation, ..)) = self.failed_operations.get(&id) else {
++                                // Started again from the history in the meantime
++                                return Task::batch(tasks);
++                            };
+                             let new_op = match &operation {
+                                 Operation::Extract { to, paths, .. } => Operation::Extract {
+                                     to: to.clone(),
+diff --git a/src/operation/recursive.rs b/src/operation/recursive.rs
+index 30560bf..1725169 100644
+--- a/src/operation/recursive.rs
++++ b/src/operation/recursive.rs
+@@ -357,6 +357,7 @@ impl Context {
+             .meter(|meter| meter.set_total(total_bytes, total_files, verify));
+ 
+         let mut cleaning_up = false;
++        let mut kept_some = false;
+         let total_ops = ops.len();
+         self.in_turn = meeting_sources(&ops);
+         let items: HashSet<PathBuf> = self.op_sel.ignored.iter().cloned().collect();
+@@ -396,7 +397,21 @@ impl Context {
+                 total_bytes: None,
+             };
+             (self.on_progress)(op, &progress);
+-            let result = op.run(self, progress).await.map_err(|err| {
++            let mut result = op.run(self, progress).await;
++            if matches!(op.kind, OpKind::Rmdir)
++                && kept_some
++                && result.as_ref().is_err_and(|err| {
++                    err.downcast_ref::<std::io::Error>()
++                        .is_some_and(|err| err.kind() == std::io::ErrorKind::DirectoryNotEmpty)
++                })
++            {
++                // Holds an original that stays
++                result = Ok(OpResult::skip());
++            }
++            if !op.is_cleanup {
++                kept_some |= op.skipped.normal.get() || op.skipped.cleanup.get();
++            }
++            let result = result.map_err(|err| {
+                 log::warn!(
+                     "failed to {:?} {} to {}: {err}",
+                     op.kind,
+@@ -539,6 +554,19 @@ impl Context {
+             op.skipped.normal.set(true);
+             return Ok(ControlFlow::Break(OpResult::skip()));
+         }
++        if let Some(transfer) = self.controller.transfer().cloned() {
++            let (from, to) = (op.from.clone(), op.to.clone());
++            let controller = self.controller.clone();
++            let is_partial = compio::runtime::spawn_blocking(move || {
++                transfer.is_unlogged_partial(&from, &to, || controller.is_cancelled())
++            })
++            .await
++            .unwrap_or(false);
++            if is_partial {
++                compio::fs::remove_file(&op.to).await?;
++                return Ok(ControlFlow::Continue(op.to.clone()));
++            }
++        }
+         let replace_result = match self.replace_result_opt {
+             Some(result) => result,
+             None => (self.on_replace)(op, self.remaining_conflicts).await,
+@@ -976,7 +1004,12 @@ impl Op {
+             && let Some(transfer) = ctx.controller.transfer()
+         {
+             let created = file.metadata().await.and_then(|data| data.created());
+-            transfer.file_started(&self.from, &self.to, transfer::nanos(created));
++            transfer.file_started(
++                &self.from,
++                &self.to,
++                transfer::nanos(created),
++                Some(self.size),
++            );
+         }
+ 
+         let from_file = from_file_open_result?;
+@@ -1094,6 +1127,9 @@ impl Op {
+             if current.duration_since(last_progress_update).as_millis() > 49 {
+                 last_progress_update = current;
+                 (ctx.on_progress)(self, &progress);
++                if let Some(transfer) = ctx.controller.transfer() {
++                    transfer.sync_log();
++                }
+ 
+                 // Also check if the progress was cancelled.
+                 if let Err(state) = ctx.controller.check().await {
+@@ -1154,7 +1190,7 @@ impl Op {
+         ctx.created = true;
+         if let Some(transfer) = ctx.controller.transfer() {
+             // gio makes its own file
+-            transfer.file_started(&self.from, &self.to, None);
++            transfer.file_started(&self.from, &self.to, None, Some(self.size));
+         }
+ 
+         let from = gio::File::for_path(&self.from);
+diff --git a/src/operation/small.rs b/src/operation/small.rs
+index 311ffd5..a557f25 100644
+--- a/src/operation/small.rs
++++ b/src/operation/small.rs
+@@ -133,7 +133,12 @@ pub fn copy(
+         .and_then(|to| {
+             let created = to.metadata().and_then(|data| data.created());
+             if let Some(transfer) = transfer {
+-                transfer.file_started(&job.from, &job.to, transfer::nanos(created));
++                transfer.file_started(
++                    &job.from,
++                    &job.to,
++                    transfer::nanos(created),
++                    Some(original.len()),
++                );
+             }
+             match fill(job, from, &original, to, disks, controller.verify()) {
+                 Ok(file) => {
+diff --git a/src/operation/transfer.rs b/src/operation/transfer.rs
+index 35dd7f5..2f719d6 100644
+--- a/src/operation/transfer.rs
++++ b/src/operation/transfer.rs
+@@ -228,6 +228,9 @@ enum LogLine {
+         to: JsonPath,
+         /// When the target was created, to recognize it later.
+         created: Option<u128>,
++        /// Size of the original.
++        #[serde(default)]
++        size: Option<u64>,
+     },
+     /// The incomplete target of a started file was removed again.
+     Removed { to: JsonPath },
+@@ -258,6 +261,8 @@ pub struct PartialFile {
+     pub from: PathBuf,
+     pub to: PathBuf,
+     pub created: Option<u128>,
++    /// Size of the original when the copy was started.
++    pub size: Option<u64>,
+ }
+ 
+ /// What an earlier run of a transfer did.
+@@ -299,6 +304,28 @@ pub struct SavedTransfer {
+     pub asked: bool,
+ }
+ 
++/// Whether the log has lines that a power loss would take.
++#[derive(Debug, Default)]
++struct Unsynced {
++    has_lines: bool,
++    last: Option<Instant>,
++}
++
++impl Unsynced {
++    /// Whether to sync now: at most once a second, so many small files stay fast.
++    fn take_due(&mut self, now: Instant) -> bool {
++        let is_due = self.has_lines
++            && self
++                .last
++                .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(1));
++        if is_due {
++            self.has_lines = false;
++            self.last = Some(now);
++        }
++        is_due
++    }
++}
++
+ /// The journal of one transfer that this process runs.
+ #[derive(Debug)]
+ pub struct Transfer {
+@@ -306,6 +333,7 @@ pub struct Transfer {
+     record: Mutex<Record>,
+     /// Locked while this process owns the transfer.
+     log: Mutex<File>,
++    unsynced: Mutex<Unsynced>,
+     pub verify: bool,
+     pub earlier: Earlier,
+     continued: bool,
+@@ -367,6 +395,7 @@ impl Transfer {
+             json,
+             record: Mutex::new(record),
+             log: Mutex::new(log),
++            unsynced: Mutex::default(),
+             verify,
+             earlier: Earlier::default(),
+             continued: false,
+@@ -400,6 +429,7 @@ impl Transfer {
+                 verify: record.verify,
+                 record: Mutex::new(record),
+                 log: Mutex::new(log),
++                unsynced: Mutex::default(),
+                 earlier,
+             }),
+         ))
+@@ -438,10 +468,20 @@ impl Transfer {
+                     .collect(),
+             );
+         });
++        // Without the pairs an interrupted transfer does not know its targets.
++        if let Err(err) = File::open(&self.json).and_then(|json| json.sync_all()) {
++            log::warn!("failed to sync {}: {err}", self.json.display());
++        }
+     }
+ 
+     pub fn set_state(&self, state: RecordState) {
+         self.update(|record| record.state = state);
++        if state == RecordState::Done
++            && let Err(err) = self.log.lock().unwrap().set_len(0)
++        {
++            // Only needed to continue
++            log::warn!("failed to empty the log of {}: {err}", self.json.display());
++        }
+     }
+ 
+     fn update(&self, change: impl FnOnce(&mut Record)) {
+@@ -453,14 +493,56 @@ impl Transfer {
+     }
+ 
+     /// The target `to` was created. `created` is its creation time, if the file system has one.
+-    pub fn file_started(&self, from: &Path, to: &Path, created: Option<u128>) {
++    /// `size` is the size of the original.
++    pub fn file_started(&self, from: &Path, to: &Path, created: Option<u128>, size: Option<u64>) {
+         self.append(&LogLine::Start {
+             from: from.into(),
+             to: to.into(),
+             created,
++            size,
++        });
++    }
++
++    /// Writes new log lines to the disk, at most once a second and without waiting for it. Called
++    /// while a file is copied, so that a power loss does not leave an incomplete file nobody knows.
++    pub fn sync_log(&self) {
++        if !self.unsynced.lock().unwrap().take_due(Instant::now()) {
++            return;
++        }
++        let log = self.log.lock().unwrap().try_clone();
++        let json = self.json.clone();
++        std::thread::spawn(move || {
++            if let Err(err) = log.and_then(|log| log.sync_data()) {
++                log::warn!("failed to sync the log of {}: {err}", json.display());
++            }
+         });
+     }
+ 
++    /// Whether `to` is an incomplete copy from an earlier run that the log does not name, because
++    /// the power went off before the line was on the disk. Nothing is lost by replacing it: all its
++    /// content is the beginning of the original, and it was created after this transfer.
++    pub fn is_unlogged_partial(
++        &self,
++        from: &Path,
++        to: &Path,
++        is_cancelled: impl Fn() -> bool,
++    ) -> bool {
++        let start = self
++            .id()
++            .split_once('-')
++            .and_then(|(time, _)| time.parse().ok());
++        let (Ok(source), Ok(target), Some(start)) =
++            (fs::metadata(from), fs::symlink_metadata(to), start)
++        else {
++            return false;
++        };
++        self.continued
++            && target.is_file()
++            && target.len() < source.len()
++            && nanos(target.created()).is_some_and(|created: u128| created >= start)
++            && is_beginning_of(to, from, is_cancelled).unwrap_or(false)
++    }
++
+     /// The incomplete target `to` is gone.
+     pub fn file_removed(&self, to: &Path) {
+         self.append(&LogLine::Removed { to: to.into() });
+@@ -501,6 +583,8 @@ impl Transfer {
+         if let Err(err) = result {
+             log::warn!("failed to log progress for {}: {err}", self.json.display());
+         }
++        self.unsynced.lock().unwrap().has_lines = true;
++        self.sync_log();
+     }
+ }
+ 
+@@ -556,11 +640,24 @@ fn read_log(log: &File) -> io::Result<Earlier> {
+     for line in io::BufReader::new(log).split(b'\n') {
+         // Skips empty lines and one that a crash cut off.
+         match serde_json::from_slice(&line?) {
+-            Ok(LogLine::Start { from, to, created }) => {
++            Ok(LogLine::Start {
++                from,
++                to,
++                created,
++                size,
++            }) => {
+                 let (from, to) = (PathBuf::from(&from), PathBuf::from(&to));
+                 // Something new was found in an item that had been complete
+                 earlier.complete.retain(|item| !from.starts_with(item));
+-                started.insert(to.clone(), PartialFile { from, to, created });
++                started.insert(
++                    to.clone(),
++                    PartialFile {
++                        from,
++                        to,
++                        created,
++                        size,
++                    },
++                );
+             }
+             Ok(LogLine::Removed { to }) => {
+                 started.remove(&PathBuf::from(&to));
+@@ -682,11 +779,13 @@ pub fn forget(dir: &Path, id: &str) {
+ /// file that has its name by now stays: only the file this transfer created is removed, or one
+ /// whose content is the beginning of the original.
+ pub fn remove_partial(file: &PartialFile, is_cancelled: impl Fn() -> bool) -> bool {
+-    let PartialFile { from, to, created } = file;
+-    let (Ok(source), Ok(target)) = (fs::metadata(from), fs::symlink_metadata(to)) else {
++    let PartialFile {
++        from, to, created, ..
++    } = file;
++    let (Some(size), Ok(target)) = (original_size(file), fs::symlink_metadata(to)) else {
+         return false;
+     };
+-    if !target.is_file() || target.len() > source.len() {
++    if !target.is_file() || target.len() > size {
+         return false;
+     }
+     let is_ours = created.is_some() && *created == nanos(target.created());
+@@ -700,6 +799,14 @@ pub fn remove_partial(file: &PartialFile, is_cancelled: impl Fn() -> bool) -> bo
+         .is_ok()
+ }
+ 
++/// Size of the original, also when its drive is not connected.
++fn original_size(file: &PartialFile) -> Option<u64> {
++    fs::metadata(&file.from)
++        .map(|data| data.len())
++        .ok()
++        .or(file.size)
++}
++
+ /// Whether the file `from` starts with the whole content of `part`.
+ fn is_beginning_of(part: &Path, from: &Path, is_cancelled: impl Fn() -> bool) -> io::Result<bool> {
+     let (mut part, mut from) = (File::open(part)?, File::open(from)?);
+@@ -752,14 +859,23 @@ pub fn is_same_file(a: &Path, b: &Path) -> bool {
+     (a.dev(), a.ino()) == (b.dev(), b.ino()) && a.nlink() == 1
+ }
+ 
+-/// Forgets an interrupted transfer and removes its incomplete file.
++/// Forgets an interrupted transfer and removes its incomplete files. One that cannot be removed or
++/// recognized now keeps the transfer in the list, because nothing else says that it is incomplete.
+ pub fn discard(dir: &Path, id: &str) -> io::Result<()> {
+     let (_, transfer) = Transfer::resume(dir, id)?;
+     for file in &transfer.earlier.partial {
++        let Ok(target) = fs::symlink_metadata(&file.to) else {
++            continue;
++        };
+         // One of full size may be complete, and it is not copied again here.
+-        let size = |path: &Path| fs::symlink_metadata(path).map(|data| data.len()).ok();
+-        if size(&file.to) < size(&file.from) {
+-            remove_partial(file, || false);
++        if original_size(file).is_none_or(|size| target.len() >= size) {
++            continue;
++        }
++        if !remove_partial(file, || false) && fs::metadata(&file.from).is_err() {
++            return Err(io::Error::other(format!(
++                "{} may be incomplete, and its original is not available",
++                file.to.display()
++            )));
+         }
+     }
+     forget(dir, id);
+@@ -767,8 +883,8 @@ pub fn discard(dir: &Path, id: &str) -> io::Result<()> {
+ }
+ 
+ /// Whether a file finished in an earlier run can stay: same size as then, and the original did not
+-/// change. A file that may not have reached the disk is read back from there and compared; call
+-/// `sync_file_system` before.
++/// change. A file that may not have reached the disk, or that was changed since, is read back from
++/// there and compared; call `sync_file_system` before.
+ pub fn is_still_done(from: &Path, file: &DoneFile) -> bool {
+     let Ok(target) = fs::symlink_metadata(&file.to) else {
+         return false;
+@@ -781,7 +897,16 @@ pub fn is_still_done(from: &Path, file: &DoneFile) -> bool {
+     };
+     source.len() == file.size
+         && mtime(&source) == file.mtime
+-        && (file.safe || same_content(from, &file.to).unwrap_or(false))
++        && ((file.safe && has_time_of(&target, &source))
++            || same_content(from, &file.to).unwrap_or(false))
++}
++
++/// Whether a copy still has the time of its original. FAT keeps only every other second.
++fn has_time_of(copy: &fs::Metadata, original: &fs::Metadata) -> bool {
++    match (mtime(copy), mtime(original)) {
++        (Some(a), Some(b)) => a.abs_diff(b) <= Duration::from_secs(2).as_nanos(),
++        _ => false,
++    }
+ }
+ 
+ fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
+@@ -848,10 +973,10 @@ mod tests {
+         // Not valid UTF-8
+         let odd = PathBuf::from(OsString::from_vec(b"/x/\xff".to_vec()));
+         transfer.set_pairs(&[(a.clone(), odd.clone())]);
+-        transfer.file_started(&a, &odd, None);
++        transfer.file_started(&a, &odd, None, None);
+         let file = done(odd.clone(), 3, Some(7), true);
+         transfer.file_done(&a, &file);
+-        transfer.file_started(&b, Path::new("/x/b"), Some(5));
++        transfer.file_started(&b, Path::new("/x/b"), Some(5), None);
+         let id = transfer.id();
+         // A crash in the middle of a line
+         transfer
+@@ -873,6 +998,7 @@ mod tests {
+                 from: b.clone(),
+                 to: "/x/b".into(),
+                 created: Some(5),
++                size: None,
+             }]
+         );
+ 
+@@ -912,6 +1038,7 @@ mod tests {
+                 from: from.clone(),
+                 to: to.clone(),
+                 created,
++                size: None,
+             };
+             remove_partial(&file, || false)
+         };
+@@ -942,11 +1069,11 @@ mod tests {
+             .unwrap()
+             .unwrap();
+         let id = transfer.id();
+-        transfer.file_started(Path::new("/a/1"), Path::new("/x/1"), None);
++        transfer.file_started(Path::new("/a/1"), Path::new("/x/1"), None, None);
+         transfer.file_removed(Path::new("/x/1"));
+         transfer.items_complete(&["/a".into(), "/b".into()]);
+         // A new file in an item that was complete
+-        transfer.file_started(Path::new("/b/2"), Path::new("/x/2"), None);
++        transfer.file_started(Path::new("/b/2"), Path::new("/x/2"), None, None);
+         drop(transfer);
+         set_asked(dir.path(), &id);
+         assert!(scan(dir.path())[0].asked);
+@@ -1010,6 +1137,20 @@ mod tests {
+         fs::write(&to, "data").unwrap();
+         assert!(is_still_done(&from, &done(to.clone(), 4, time, false)));
+         assert!(!is_still_done(&from, &done(to.clone(), 4, Some(1), true)));
++        // Changed after it was finished, with the same size
++        let changed = |content: &str| {
++            fs::write(&to, content).unwrap();
++            let later = SystemTime::now() + Duration::from_secs(60);
++            File::options()
++                .write(true)
++                .open(&to)
++                .unwrap()
++                .set_modified(later)
++                .unwrap();
++            is_still_done(&from, &done(to.clone(), 4, time, true))
++        };
++        assert!(!changed("DATA"));
++        assert!(changed("data"));
+         fs::write(&to, "dat").unwrap();
+         assert!(!is_still_done(&from, &done(to, 4, time, true)));
+     }
+@@ -1124,11 +1265,11 @@ mod tests {
+         transfer.set_pairs(&[(from.clone(), to.join("from"))]);
+         // Same size, other content: shows later whether it was copied again
+         fs::write(to.join("from/a"), "CONTENT OF A").unwrap();
+-        transfer.file_started(&from.join("a"), &to.join("from/a"), None);
++        transfer.file_started(&from.join("a"), &to.join("from/a"), None, None);
+         let time = mtime(&fs::metadata(from.join("a")).unwrap());
+         transfer.file_done(&from.join("a"), &done(to.join("from/a"), 12, time, true));
+         fs::write(to.join("from/b"), "cont").unwrap();
+-        transfer.file_started(&from.join("b"), &to.join("from/b"), None);
++        transfer.file_started(&from.join("b"), &to.join("from/b"), None, None);
+         transfer.id()
+     }
+ 
+@@ -1322,4 +1463,98 @@ mod tests {
+             limit + 50
+         );
+     }
++
++    #[test]
++    fn log_is_synced_at_most_once_a_second() {
++        let start = Instant::now();
++        let mut unsynced = Unsynced::default();
++        assert!(!unsynced.take_due(start));
++        unsynced.has_lines = true;
++        assert!(unsynced.take_due(start));
++        unsynced.has_lines = true;
++        assert!(!unsynced.take_due(start + Duration::from_millis(900)));
++        assert!(unsynced.take_due(start + Duration::from_secs(1)));
++        assert!(!unsynced.take_due(start + Duration::from_secs(5)));
++    }
++
++    /// The power went off before the log line of `c` was on the disk.
++    #[compio::test]
++    async fn incomplete_file_that_the_log_does_not_name_is_copied_again() {
++        for moving in [false, true] {
++            let dir = tempdir().unwrap();
++            let id = interrupted(dir.path(), moving, false);
++            fs::write(dir.path().join("to/from/c"), "cont").unwrap();
++            let (operation, transfer) = Transfer::resume(&dir.path().join("state"), &id).unwrap();
++            run(operation, transfer).await.unwrap();
++            assert_eq!(read(dir.path(), "c"), "content of c");
++        }
++    }
++
++    #[test]
++    fn only_a_new_beginning_of_the_original_is_an_unlogged_partial() {
++        let dir = tempdir().unwrap();
++        let older = dir.path().join("older");
++        fs::write(&older, "cont").unwrap();
++        std::thread::sleep(Duration::from_millis(20));
++        let id = interrupted(dir.path(), false, false);
++        let (_, transfer) = Transfer::resume(&dir.path().join("state"), &id).unwrap();
++        let (from, to) = (dir.path().join("from/c"), dir.path().join("to/from/c"));
++        let check = |to: &Path| transfer.is_unlogged_partial(&from, to, || false);
++        assert!(!check(&older));
++        for (content, expected) in [("cont", true), ("CONT", false), ("content of c", false)] {
++            fs::write(&to, content).unwrap();
++            assert_eq!(check(&to), expected, "{content}");
++        }
++    }
++
++    #[compio::test]
++    async fn move_with_a_skipped_file_is_done() {
++        let dir = tempdir().unwrap();
++        let path = |name: &str| dir.path().join(name);
++        fs::create_dir_all(path("from/sub")).unwrap();
++        fs::create_dir_all(path("to/from/sub")).unwrap();
++        for name in ["from/sub/a", "from/b", "to/from/sub/a"] {
++            fs::write(path(name), name).unwrap();
++        }
++        let operation = Operation::Move {
++            paths: vec![path("from")],
++            to: path("to"),
++            cross_device_copy: false,
++        };
++        let skip = super::super::ReplaceResult::Skip(false);
++        assert!(run_and_answer(operation, Some(skip)).await.0);
++        assert_eq!(
++            fs::read_to_string(path("from/sub/a")).unwrap(),
++            "from/sub/a"
++        );
++        assert_eq!(
++            fs::read_to_string(path("to/from/sub/a")).unwrap(),
++            "to/from/sub/a"
++        );
++        assert!(!path("from/b").exists() && path("to/from/b").exists());
++    }
++
++    #[test]
++    fn discard_without_the_original() {
++        for (content, known, stays, listed) in [
++            ("cont", true, false, false),
++            ("content of b", true, true, false),
++            // Another file with that name, or a file system without creation times
++            ("cont", false, true, true),
++        ] {
++            let dir = tempdir().unwrap();
++            let id = interrupted(dir.path(), false, false);
++            let state = dir.path().join("state");
++            let (from, to) = (dir.path().join("from/b"), dir.path().join("to/from/b"));
++            fs::write(&to, content).unwrap();
++            let created = known.then(|| nanos(fs::metadata(&to).unwrap().created()).unwrap());
++            let (_, transfer) = Transfer::resume(&state, &id).unwrap();
++            transfer.file_started(&from, &to, created, Some(12));
++            drop(transfer);
++            fs::rename(dir.path().join("from"), dir.path().join("away")).unwrap();
++            assert_eq!(discard(&state, &id).is_err(), listed);
++            assert_eq!(to.exists(), stays);
++            assert_eq!(scan(&state).len(), usize::from(listed));
++        }
++    }
+ }

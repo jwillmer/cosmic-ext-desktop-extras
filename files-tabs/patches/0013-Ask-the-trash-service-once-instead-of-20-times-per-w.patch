@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Sat, 12 Dec 2026 23:43:12 +0100
+Subject: [PATCH 13/15] Ask the trash service once instead of 20 times per
+ window
+
+The sidebar asks whether the trash is empty about 20 times while a window opens, and the window stands
+still for each answer. Remember the answer for 10 seconds, or until the trash reports a change.
+
+diff --git a/src/app.rs b/src/app.rs
+index 14a44f2..3b6b2e4 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -4697,6 +4697,7 @@ impl Application for App {
+                 return self.rescan_recents();
+             }
+             Message::RescanTrash => {
++                Trash::changed();
+                 // Update trash icon if empty/full
+                 let maybe_entity = self.nav_model.iter().find(|&entity| {
+                     self.nav_model
+diff --git a/src/trash/mod.rs b/src/trash/mod.rs
+index f0656f9..6188a9d 100644
+--- a/src/trash/mod.rs
++++ b/src/trash/mod.rs
+@@ -1,6 +1,8 @@
+ use cosmic::widget;
+ use regex::Regex;
+ use std::path::Path;
++use std::sync::Mutex;
++use std::time::{Duration, Instant};
+ 
+ use crate::config::IconSizes;
+ use crate::item::{Item, SearchItem};
+@@ -25,9 +27,45 @@ pub enum TrashItemSize {
+     Entries(usize),
+ }
+ 
++static IS_EMPTY: Mutex<Remembered> = Mutex::new(Remembered(None));
++
++/// How long an answer is used when nothing reported a change.
++const REMEMBER: Duration = Duration::from_secs(10);
++
++/// Whether the trash is empty. The sidebar asks about 20 times while a window opens, and the window stands
++/// still for each answer: the trash service looks at every mounted drive and network share for it, which
++/// can take some tenths of a second.
++struct Remembered(Option<(Instant, bool)>);
++
++impl Remembered {
++    fn get(&mut self, now: Instant, ask: impl FnOnce() -> bool) -> bool {
++        if let Some((at, is_empty)) = self.0
++            && now.saturating_duration_since(at) < REMEMBER
++        {
++            return is_empty;
++        }
++        let is_empty = ask();
++        self.0 = Some((now, is_empty));
++        is_empty
++    }
++
++    fn forget(&mut self) {
++        self.0 = None;
++    }
++}
++
+ pub trait TrashExt {
++    /// Remembered for a moment, see [`Remembered`].
+     fn is_empty() -> bool {
+-        Self::entries() == 0
++        IS_EMPTY
++            .lock()
++            .unwrap()
++            .get(Instant::now(), || Self::entries() == 0)
++    }
++
++    /// The trash may have changed: ask again next time.
++    fn changed() {
++        IS_EMPTY.lock().unwrap().forget();
+     }
+ 
+     fn entries() -> usize;
+@@ -83,3 +121,20 @@ pub fn is_trash_path(path: &Path) -> bool {
+ }
+ 
+ pub struct Trash;
++
++#[cfg(test)]
++mod remembered_tests {
++    use super::*;
++
++    #[test]
++    fn asks_once_until_it_changes_or_is_old() {
++        let start = Instant::now();
++        let mut remembered = Remembered(None);
++        assert!(remembered.get(start, || true));
++        let later = start + REMEMBER / 2;
++        assert!(remembered.get(later, || panic!("asked again")));
++        remembered.forget();
++        assert!(!remembered.get(later, || false));
++        assert!(remembered.get(later + REMEMBER, || true));
++    }
++}

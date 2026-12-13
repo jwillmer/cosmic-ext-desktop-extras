@@ -1,0 +1,340 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Sun, 13 Dec 2026 00:54:35 +0100
+Subject: [PATCH 15/15] Continue very long transfers without freezing, and
+ clean up after continued moves
+
+- Read the log of a continued transfer where it runs, not in the window.
+- A continued move removes the emptied folder an earlier run left, and does not ask about files that
+  already have their new name.
+- Allow more than 1024 open files, because every waiting or failed transfer keeps one open.
+
+diff --git a/src/lib.rs b/src/lib.rs
+index 67f6807..7cc53b6 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -154,6 +154,24 @@ pub fn desktop() -> Result<(), Box<dyn std::error::Error>> {
+     Ok(())
+ }
+ 
++/// Every waiting or failed transfer keeps its log open, and the usual limit is 1024 files.
++fn raise_open_file_limit() {
++    const WANTED: libc::rlim_t = 65536;
++    let mut limit = libc::rlimit {
++        rlim_cur: 0,
++        rlim_max: 0,
++    };
++    // SAFETY: both calls only use the struct they are given.
++    unsafe {
++        if libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) == 0 && limit.rlim_cur < WANTED {
++            limit.rlim_cur = WANTED.min(limit.rlim_max);
++            if libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) != 0 {
++                log::warn!("failed to raise the limit of open files");
++            }
++        }
++    }
++}
++
+ /// Runs application with these settings
+ #[rustfmt::skip]
+ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@ -174,6 +192,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
+         .init();
+ 
+     localize::localize();
++    raise_open_file_limit();
+ 
+     let (config_handler, config) = Config::load();
+     let (state_handler, state) = State::load();
+diff --git a/src/operation/mod.rs b/src/operation/mod.rs
+index 4cf677c..68d2ff4 100644
+--- a/src/operation/mod.rs
++++ b/src/operation/mod.rs
+@@ -121,6 +121,12 @@ async fn copy_or_move(
+         );
+ 
+         let transfer = controller.transfer().cloned();
++        if let Some(transfer) = transfer.clone() {
++            compio::runtime::spawn_blocking(move || transfer.load().map(|_| ()))
++                .await
++                .unwrap_or_else(|_| Err(std::io::Error::other("failed to read the transfer log")))
++                .map_err(|err| OperationError::from_err(words::io_reason(&err), &controller))?;
++        }
+         // A continued transfer keeps the targets of its first run.
+         let earlier_pairs = controller.transfer().and_then(|transfer| transfer.pairs());
+         if earlier_pairs.is_some() && !to.is_dir() {
+diff --git a/src/operation/recursive.rs b/src/operation/recursive.rs
+index 1725169..72bdeca 100644
+--- a/src/operation/recursive.rs
++++ b/src/operation/recursive.rs
+@@ -190,13 +190,13 @@ impl Context {
+         if let Some(transfer) = self.controller.transfer().cloned() {
+             let controller = self.controller.clone();
+             compio::runtime::spawn_blocking(move || {
+-                for file in &transfer.earlier.partial {
++                for file in &transfer.earlier().partial {
+                     if transfer::remove_partial(file, || controller.is_cancelled()) {
+                         transfer.file_removed(&file.to);
+                     }
+                 }
+                 // Files that may not have reached the disk are read back from there later.
+-                if transfer.earlier.done.values().any(|file| !file.safe) {
++                if transfer.earlier().done.values().any(|file| !file.safe) {
+                     let pairs = transfer.pairs().unwrap_or_default();
+                     let dirs: HashSet<_> = pairs.iter().filter_map(|(_, to)| to.parent()).collect();
+                     for dir in dirs {
+@@ -234,12 +234,14 @@ impl Context {
+             }
+ 
+             if let Some(transfer) = self.controller.transfer()
+-                && transfer.earlier.is_unavailable(&from_parent)
++                && transfer.earlier().is_unavailable(&from_parent)
+             {
+                 // An earlier run of a move has removed the original after copying it.
+                 if matches!(method, Method::Move { .. })
+-                    && transfer.earlier.complete.contains(&from_parent)
++                    && transfer.earlier().complete.contains(&from_parent)
+                 {
++                    // Its folder may be left, empty. Nothing happens if it is not.
++                    _ = fs::remove_dir(&from_parent);
+                     continue;
+                 }
+                 return Err(OperationError::from_err(
+@@ -501,7 +503,7 @@ impl Context {
+                         && !is_gvfs(&op.to)
+                         && !self.in_turn.contains(&op.from)
+                         && !self.controller.transfer().is_some_and(|transfer| {
+-                            transfer.earlier.done.contains_key(&op.from)
++                            transfer.earlier().done.contains_key(&op.from)
+                         }) =>
+                 {
+                     bytes += op.size;
+@@ -705,7 +707,7 @@ impl Op {
+         };
+         match &self.kind {
+             OpKind::Copy | OpKind::Move { .. } => {
+-                let Some(file) = transfer.earlier.done.get(&self.from).cloned() else {
++                let Some(file) = transfer.earlier().done.get(&self.from).cloned() else {
+                     return false;
+                 };
+                 let from = self.from.clone();
+@@ -736,6 +738,15 @@ impl Op {
+         match self.kind {
+             OpKind::Copy => return self.run_inner_copy(ctx, progress).await,
+             OpKind::Move { cross_device_copy } => {
++                if ctx
++                    .controller
++                    .transfer()
++                    .is_some_and(|transfer| transfer.is_continued())
++                    && transfer::is_hard_link(&self.from, &self.to)
++                {
++                    // An earlier run gave it the new name, only the old one is left to remove.
++                    return Ok(OpResult::continue_with(None));
++                }
+                 // Remove `to` if overwriting and it is an existing file
+                 if self.to.is_file() {
+                     match ctx.replace(self).await? {
+diff --git a/src/operation/transfer.rs b/src/operation/transfer.rs
+index 2f719d6..4750fca 100644
+--- a/src/operation/transfer.rs
++++ b/src/operation/transfer.rs
+@@ -14,7 +14,7 @@ use std::os::fd::AsRawFd;
+ use std::os::unix::ffi::{OsStrExt, OsStringExt};
+ use std::os::unix::fs::MetadataExt;
+ use std::path::{Path, PathBuf};
+-use std::sync::{Arc, Mutex};
++use std::sync::{Arc, Mutex, OnceLock};
+ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+ 
+ use serde::{Deserialize, Serialize};
+@@ -335,7 +335,8 @@ pub struct Transfer {
+     log: Mutex<File>,
+     unsynced: Mutex<Unsynced>,
+     pub verify: bool,
+-    pub earlier: Earlier,
++    /// Read when the transfer runs, because that takes a while for very many files.
++    earlier: OnceLock<Earlier>,
+     continued: bool,
+ }
+ 
+@@ -397,7 +398,7 @@ impl Transfer {
+             log: Mutex::new(log),
+             unsynced: Mutex::default(),
+             verify,
+-            earlier: Earlier::default(),
++            earlier: Earlier::default().into(),
+             continued: false,
+         })))
+     }
+@@ -418,7 +419,6 @@ impl Transfer {
+         record.state = RecordState::Open;
+         record.asked = false;
+         write_record(&json, &record)?;
+-        let earlier = read_log(&log)?;
+         // A line cut off by a crash must not swallow the next one.
+         (&log).write_all(b"\n")?;
+         Ok((
+@@ -430,11 +430,25 @@ impl Transfer {
+                 record: Mutex::new(record),
+                 log: Mutex::new(log),
+                 unsynced: Mutex::default(),
+-                earlier,
++                earlier: OnceLock::new(),
+             }),
+         ))
+     }
+ 
++    /// Reads what earlier runs did. Call it before anything new is logged.
++    pub fn load(&self) -> io::Result<&Earlier> {
++        if let Some(earlier) = self.earlier.get() {
++            return Ok(earlier);
++        }
++        let earlier = read_log(&File::open(self.json.with_extension("log"))?)?;
++        Ok(self.earlier.get_or_init(|| earlier))
++    }
++
++    /// What earlier runs did. Known after `load`.
++    pub fn earlier(&self) -> &Earlier {
++        self.earlier.get().expect("the log is not loaded")
++    }
++
+     pub fn id(&self) -> String {
+         self.json
+             .file_stem()
+@@ -859,11 +873,33 @@ pub fn is_same_file(a: &Path, b: &Path) -> bool {
+     (a.dev(), a.ino()) == (b.dev(), b.ino()) && a.nlink() == 1
+ }
+ 
++/// Whether `b` is a second name of the file `a`, so removing `a` loses nothing. Not if both are one
++/// name that is reached in two ways.
++pub fn is_hard_link(a: &Path, b: &Path) -> bool {
++    let key = |data: fs::Metadata| (data.dev(), data.ino());
++    let (Ok(file), Ok(other)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else {
++        return false;
++    };
++    let folder = |path: &Path| {
++        path.parent()
++            .and_then(|dir| fs::metadata(dir).ok())
++            .map(key)
++    };
++    let (Some(a_dir), Some(b_dir)) = (folder(a), folder(b)) else {
++        return false;
++    };
++    file.is_file()
++        && file.nlink() > 1
++        && key(file) == key(other)
++        && (a_dir != b_dir || a.file_name() != b.file_name())
++        && !is_same_file(a, b)
++}
++
+ /// Forgets an interrupted transfer and removes its incomplete files. One that cannot be removed or
+ /// recognized now keeps the transfer in the list, because nothing else says that it is incomplete.
+ pub fn discard(dir: &Path, id: &str) -> io::Result<()> {
+     let (_, transfer) = Transfer::resume(dir, id)?;
+-    for file in &transfer.earlier.partial {
++    for file in &transfer.load()?.partial {
+         let Ok(target) = fs::symlink_metadata(&file.to) else {
+             continue;
+         };
+@@ -991,9 +1027,9 @@ mod tests {
+         assert!(matches!(operation, Operation::Copy { ref paths, .. } if paths.len() == 2));
+         assert!(transfer.verify);
+         assert_eq!(transfer.pairs(), Some(vec![(a.clone(), odd)]));
+-        assert_eq!(transfer.earlier.done.get(&a), Some(&file));
++        assert_eq!(transfer.load().unwrap().done.get(&a), Some(&file));
+         assert_eq!(
+-            transfer.earlier.partial,
++            transfer.load().unwrap().partial,
+             [PartialFile {
+                 from: b.clone(),
+                 to: "/x/b".into(),
+@@ -1006,8 +1042,8 @@ mod tests {
+         transfer.file_done(&b, &done("/x/b".into(), 1, None, false));
+         drop(transfer);
+         let (_, transfer) = Transfer::resume(dir.path(), &id).unwrap();
+-        assert_eq!(transfer.earlier.done.len(), 2);
+-        assert!(transfer.earlier.partial.is_empty());
++        assert_eq!(transfer.load().unwrap().done.len(), 2);
++        assert!(transfer.load().unwrap().partial.is_empty());
+     }
+ 
+     #[test]
+@@ -1078,8 +1114,11 @@ mod tests {
+         set_asked(dir.path(), &id);
+         assert!(scan(dir.path())[0].asked);
+         let (_, transfer) = Transfer::resume(dir.path(), &id).unwrap();
+-        assert_eq!(transfer.earlier.partial.len(), 1);
+-        assert_eq!(transfer.earlier.complete, HashSet::from(["/a".into()]));
++        assert_eq!(transfer.load().unwrap().partial.len(), 1);
++        assert_eq!(
++            transfer.load().unwrap().complete,
++            HashSet::from(["/a".into()])
++        );
+         drop(transfer);
+         // Interrupted again: ask again
+         assert!(!scan(dir.path())[0].asked);
+@@ -1347,10 +1386,10 @@ mod tests {
+             run(operation.clone(), transfer).await.unwrap();
+             assert_eq!(fs::read(&from).unwrap(), fs::read(to.join("big")).unwrap());
+             let (_, transfer) = Transfer::resume(&state, &id).unwrap();
+-            let file = &transfer.earlier.done[&from];
++            let file = &transfer.load().unwrap().done[&from];
+             assert!(file.safe);
+             assert!(is_still_done(&from, file));
+-            assert!(transfer.earlier.partial.is_empty());
++            assert!(transfer.load().unwrap().partial.is_empty());
+         }
+     }
+ 
+@@ -1557,4 +1596,51 @@ mod tests {
+             assert_eq!(scan(&state).len(), usize::from(listed));
+         }
+     }
++
++    #[test]
++    fn hard_link_is_a_second_name() {
++        let dir = tempdir().unwrap();
++        let path = |name: &str| dir.path().join(name);
++        fs::create_dir(path("a")).unwrap();
++        fs::write(path("a/f"), "1").unwrap();
++        fs::write(path("a/same"), "1").unwrap();
++        std::os::unix::fs::symlink(path("a"), path("b")).unwrap();
++        fs::hard_link(path("a/f"), path("a/g")).unwrap();
++        assert!(is_hard_link(&path("a/f"), &path("a/g")));
++        assert!(!is_hard_link(&path("a/f"), &path("a/same")));
++        // One name, reached in two ways
++        assert!(!is_hard_link(&path("a/f"), &path("b/f")));
++    }
++
++    /// Stopped after the files got their new names, before the old ones were removed.
++    #[compio::test]
++    async fn continued_move_does_not_ask_about_its_own_links() {
++        let dir = tempdir().unwrap();
++        let id = interrupted(dir.path(), true, false);
++        let (from, to) = (dir.path().join("from"), dir.path().join("to/from"));
++        fs::hard_link(from.join("c"), to.join("c")).unwrap();
++        let (operation, transfer) = Transfer::resume(&dir.path().join("state"), &id).unwrap();
++        run(operation, transfer).await.unwrap();
++        assert_eq!(read(dir.path(), "c"), "content of c");
++        assert!(!from.exists());
++    }
++
++    /// Stopped after the files of a moved folder were removed, before the folder was.
++    #[compio::test]
++    async fn continued_move_removes_the_emptied_folder() {
++        let dir = tempdir().unwrap();
++        let id = interrupted(dir.path(), true, false);
++        let state = dir.path().join("state");
++        let from = dir.path().join("from");
++        let (operation, transfer) = Transfer::resume(&state, &id).unwrap();
++        transfer.load().unwrap();
++        transfer.items_complete([&from]);
++        drop(transfer);
++        for name in ["a", "b", "c"] {
++            fs::remove_file(from.join(name)).unwrap();
++        }
++        let (_, transfer) = Transfer::resume(&state, &id).unwrap();
++        run(operation, transfer).await.unwrap();
++        assert!(!from.exists());
++    }
+ }

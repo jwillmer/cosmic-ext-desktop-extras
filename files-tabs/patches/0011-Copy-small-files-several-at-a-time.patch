@@ -1,0 +1,643 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Sat, 12 Dec 2026 18:18:50 +0100
+Subject: [PATCH 11/15] Copy small files several at a time
+
+
+diff --git a/src/operation/mod.rs b/src/operation/mod.rs
+index e2a20bb..33856ba 100644
+--- a/src/operation/mod.rs
++++ b/src/operation/mod.rs
+@@ -34,6 +34,7 @@ pub mod reader;
+ 
+ use self::recursive::{Context, Method, OpFlow};
+ pub mod recursive;
++mod small;
+ 
+ async fn handle_replace(
+     msg_tx: Arc<TokioMutex<Sender<Message>>>,
+diff --git a/src/operation/recursive.rs b/src/operation/recursive.rs
+index 6972072..558fc87 100644
+--- a/src/operation/recursive.rs
++++ b/src/operation/recursive.rs
+@@ -1,6 +1,7 @@
+ // Copyright 2023 System76 <info@system76.com>
+ // SPDX-License-Identifier: GPL-3.0-only
+ 
++use super::small::{self, Disks, SmallCopy};
+ use super::transfer::{self, DoneFile};
+ use super::{Controller, OperationSelection, ReplaceResult, copy_unique_path};
+ use crate::fl;
+@@ -15,7 +16,7 @@ use cosmic::iced::futures;
+ use futures::future::FusedFuture;
+ use futures::{FutureExt, StreamExt};
+ use std::cell::Cell;
+-use std::collections::HashSet;
++use std::collections::{HashMap, HashSet};
+ use std::error::Error;
+ use std::fs;
+ use std::future::Future;
+@@ -23,6 +24,7 @@ use std::ops::ControlFlow;
+ use std::path::PathBuf;
+ use std::pin::Pin;
+ use std::rc::Rc;
++use std::sync::Arc;
+ use std::time::Instant;
+ use walkdir::WalkDir;
+ 
+@@ -136,6 +138,11 @@ pub struct Context {
+     reused: bool,
+     /// This run created the target, so it may remove it after an error.
+     created: bool,
++    /// Small files that were copied ahead, by their source.
++    ready: HashMap<PathBuf, SmallCopy>,
++    /// Sources that must wait for their turn, see `meeting_sources`.
++    in_turn: HashSet<PathBuf>,
++    disks: Arc<Disks>,
+ }
+ 
+ pub trait OnProgress: Fn(&Op, &Progress) + 'static {}
+@@ -164,6 +171,9 @@ impl Context {
+             crc: None,
+             reused: false,
+             created: false,
++            ready: HashMap::new(),
++            in_turn: HashSet::new(),
++            disks: Arc::default(),
+         }
+     }
+ 
+@@ -201,6 +211,17 @@ impl Context {
+             .map_err(|_| OperationError::from_err("failed to prepare", &self.controller))?
+             .map_err(|err| OperationError::from_err(err, &self.controller))?;
+         }
++        let from_to_pairs: Vec<_> = from_to_pairs.into_iter().collect();
++        let dirs: HashSet<PathBuf> = from_to_pairs
++            .iter()
++            .filter_map(|(_, to)| Some(to.parent()?.to_path_buf()))
++            .collect();
++        self.disks = compio::runtime::spawn_blocking(move || {
++            Arc::new(Disks::open(dirs.iter().map(PathBuf::as_path)))
++        })
++        .await
++        .map_err(|_| OperationError::from_err("failed to prepare", &self.controller))?;
++        let mut conflicts = 0;
+         for (from_parent, to_parent) in from_to_pairs {
+             self.controller
+                 .check()
+@@ -230,6 +251,7 @@ impl Context {
+                 ));
+             }
+ 
++            let is_new = fs::symlink_metadata(&to_parent).is_err();
+             for entry in WalkDir::new(&from_parent).follow_root_links(false) {
+                 self.controller
+                     .check()
+@@ -314,6 +336,10 @@ impl Context {
+                 if let Some(parent) = op.to.parent() {
+                     dirty_dirs.insert(parent.to_path_buf());
+                 }
++                // Count potential conflicts (files that would need replacement)
++                if !is_new && !matches!(op.kind, OpKind::Mkdir) && op.to.is_file() {
++                    conflicts += 1;
++                }
+                 ops.push(op);
+             }
+ 
+@@ -324,16 +350,7 @@ impl Context {
+         cleanup_ops.reverse();
+         ops.append(&mut cleanup_ops);
+ 
+-        // Count potential conflicts (files that would need replacement)
+-        self.remaining_conflicts = ops
+-            .iter()
+-            .filter(|op| {
+-                matches!(
+-                    op.kind,
+-                    OpKind::Copy | OpKind::Move { .. } | OpKind::Symlink { .. }
+-                ) && op.to.is_file()
+-            })
+-            .count();
++        self.remaining_conflicts = conflicts;
+ 
+         let verify = self.controller.verify();
+         self.controller
+@@ -341,7 +358,14 @@ impl Context {
+ 
+         let mut cleaning_up = false;
+         let total_ops = ops.len();
+-        for (current_ops, mut op) in ops.into_iter().enumerate() {
++        self.in_turn = meeting_sources(&ops);
++        let items: HashSet<PathBuf> = self.op_sel.ignored.iter().cloned().collect();
++        let mut looked_ahead = 0;
++        for current_ops in 0..total_ops {
++            if current_ops >= looked_ahead {
++                looked_ahead = current_ops + self.copy_ahead(&ops[current_ops..]).await;
++            }
++            let op = &mut ops[current_ops];
+             self.controller
+                 .check()
+                 .await
+@@ -353,7 +377,7 @@ impl Context {
+                 sync_to_disk(std::mem::take(&mut dirty_fds))
+                     .await
+                     .map_err(|e| OperationError::from_err(e, &self.controller))?;
+-                sync_dirs(std::mem::take(&mut dirty_dirs), &self.controller).await?;
++                self.flush(std::mem::take(&mut dirty_dirs)).await?;
+                 if let Some(transfer) = self.controller.transfer() {
+                     transfer.items_complete(&self.op_sel.ignored);
+                 }
+@@ -371,7 +395,7 @@ impl Context {
+                 current_bytes: 0,
+                 total_bytes: None,
+             };
+-            (self.on_progress)(&op, &progress);
++            (self.on_progress)(op, &progress);
+             let result = op.run(self, progress).await.map_err(|err| {
+                 OperationError::from_err(
+                     format!(
+@@ -403,9 +427,9 @@ impl Context {
+             match flow {
+                 OpFlow::Continue | OpFlow::Skip => {
+                     // The from path is ignored in the operation selection if it is a top level item
+-                    if self.op_sel.ignored.contains(&op.from) {
++                    if items.contains(&op.from) {
+                         // So add the to path to the selection
+-                        self.op_sel.selected.push(op.to);
++                        self.op_sel.selected.push(op.to.clone());
+                     }
+                 }
+                 OpFlow::Cancelled => return Ok(OpFlow::Cancelled),
+@@ -416,11 +440,91 @@ impl Context {
+         sync_to_disk(dirty_fds)
+             .await
+             .map_err(|e| OperationError::from_err(e, &self.controller))?;
+-        sync_dirs(dirty_dirs, &self.controller).await?;
++        self.flush(dirty_dirs).await?;
+ 
+         Ok(OpFlow::Continue)
+     }
+ 
++    /// Flushes what `copy_ahead` wrote, and the folders.
++    async fn flush(&self, mut dirs: HashSet<PathBuf>) -> Result<(), OperationError> {
++        let disks = self.disks.clone();
++        let rest = compio::runtime::spawn_blocking(move || {
++            disks.flush()?;
++            if !disks.is_empty() {
++                use std::os::unix::fs::MetadataExt;
++                dirs.retain(|dir| !fs::metadata(dir).is_ok_and(|data| disks.contains(data.dev())));
++            }
++            Ok::<_, std::io::Error>(dirs)
++        })
++        .await
++        .map_err(|_| OperationError::from_err("failed to flush", &self.controller))?
++        .map_err(|err| {
++            OperationError::from_err(format!("failed to write to disk: {err}"), &self.controller)
++        })?;
++        sync_dirs(rest, &self.controller).await
++    }
++
++    /// Copies the small files among the next operations, several at a time. Returns how many
++    /// operations it looked at. What it could not copy is left for its turn.
++    async fn copy_ahead(&mut self, ops: &[Op]) -> usize {
++        let is_gvfs = |_path: &std::path::Path| {
++            #[cfg(feature = "gvfs")]
++            return is_gvfs_fuse_path(_path);
++            #[cfg(not(feature = "gvfs"))]
++            return false;
++        };
++        let mut jobs = Vec::new();
++        let mut bytes = 0;
++        let mut looked_at = 0;
++        for op in ops.iter().take(small::LOOK_AHEAD) {
++            if op.is_cleanup || jobs.len() >= small::ROUND_FILES || bytes >= small::ROUND_BYTES {
++                break;
++            }
++            looked_at += 1;
++            match op.kind {
++                OpKind::Copy | OpKind::Move { .. }
++                    if op.size <= small::SMALL_SIZE
++                        && !is_gvfs(&op.from)
++                        && !is_gvfs(&op.to)
++                        && !self.in_turn.contains(&op.from)
++                        && !self.controller.transfer().is_some_and(|transfer| {
++                            transfer.earlier.done.contains_key(&op.from)
++                        }) =>
++                {
++                    bytes += op.size;
++                    jobs.push(small::Job {
++                        from: op.from.clone(),
++                        to: op.to.clone(),
++                        moving: matches!(op.kind, OpKind::Move { .. }),
++                    });
++                }
++                // The files behind it need it. It is made again in its turn, which does nothing.
++                OpKind::Mkdir if compio::fs::create_dir_all(&op.to).await.is_err() => break,
++                _ => {}
++            }
++        }
++        if jobs.len() > 1 {
++            let copies = futures::stream::iter(jobs.into_iter().map(|job| {
++                let controller = self.controller.clone();
++                let disks = self.disks.clone();
++                async move {
++                    compio::runtime::spawn_blocking(move || {
++                        let copy = small::copy(&job, &disks, controller.transfer(), &controller)?;
++                        Some((job.from, copy))
++                    })
++                    .await
++                    .ok()
++                    .flatten()
++                }
++            }))
++            .buffer_unordered(small::AT_ONCE)
++            .collect::<Vec<_>>()
++            .await;
++            self.ready.extend(copies.into_iter().flatten());
++        }
++        looked_at.max(1)
++    }
++
+     pub fn on_progress<F: OnProgress>(mut self, f: F) -> Self {
+         self.on_progress = Box::new(f);
+         self
+@@ -532,6 +636,21 @@ impl Op {
+             return Ok(OpResult::skip());
+         }
+ 
++        if !self.is_cleanup
++            && let Some(copy) = ctx.ready.remove(&self.from)
++        {
++            self.skipped.seen.set(Some(copy.seen));
++            if matches!(
++                self.kind,
++                OpKind::Move {
++                    cross_device_copy: true
++                }
++            ) {
++                self.skipped.cleanup.set(true);
++            }
++            return Ok(OpResult::continue_with(None));
++        }
++
+         if self.is_done_earlier(ctx).await {
+             if matches!(
+                 self.kind,
+@@ -1157,10 +1276,71 @@ impl Op {
+     }
+ }
+ 
++/// Sources that are copied twice, or whose target has the same name as another one. Search results
++/// can contain a folder and a file in it, or files of the same name from several folders.
++fn meeting_sources(ops: &[Op]) -> HashSet<PathBuf> {
++    let mut sources = HashSet::new();
++    let mut targets = HashMap::new();
++    let mut meeting = HashSet::new();
++    for op in ops {
++        if op.is_cleanup || matches!(op.kind, OpKind::Mkdir) {
++            continue;
++        }
++        if !sources.insert(&op.from) {
++            meeting.insert(op.from.clone());
++        }
++        // Some file systems do not tell upper and lower case apart
++        let name = op.to.to_string_lossy().to_lowercase();
++        if let Some(other) = targets.insert(name, &op.from) {
++            meeting.insert(other.clone());
++            meeting.insert(op.from.clone());
++        }
++    }
++    meeting
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
++    #[compio::test]
++    async fn small_files_that_meet_are_copied_in_turn() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = |name: &str| dir.path().join(name);
++        for name in ["s", "a", "b", "t", "t/s"] {
++            fs::create_dir(path(name)).unwrap();
++        }
++        for name in ["s/f", "s/g", "a/x", "b/X"] {
++            fs::write(path(name), name).unwrap();
++        }
++        fs::write(path("t/s/f"), "older").unwrap();
++        let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
++        let questions = asked.clone();
++        let mut ctx = Context::new(Controller::default()).on_replace(move |op, _| {
++            questions.borrow_mut().push(op.to.clone());
++            Box::pin(async { ReplaceResult::Replace(false) })
++        });
++        let pairs = [("s", "t/s"), ("s/f", "t/f"), ("a/x", "t/x"), ("b/X", "t/X")]
++            .map(|(from, to)| (path(from), path(to)));
++        ctx.recursive_copy_or_move(pairs, Method::Copy)
++            .await
++            .unwrap();
++        assert_eq!(*asked.borrow(), [path("t/s/f")]);
++        for (to, text) in [
++            ("t/s/f", "s/f"),
++            ("t/s/g", "s/g"),
++            ("t/f", "s/f"),
++            ("t/x", "a/x"),
++            ("t/X", "b/X"),
++        ] {
++            assert_eq!(fs::read_to_string(path(to)).unwrap(), text);
++        }
++        assert_eq!(
++            ctx.in_turn,
++            ["s/f", "a/x", "b/X"].map(path).into_iter().collect()
++        );
++    }
++
+     fn op(dir: &std::path::Path) -> Op {
+         Op {
+             kind: OpKind::Copy,
+diff --git a/src/operation/small.rs b/src/operation/small.rs
+new file mode 100644
+index 0000000..311ffd5
+--- /dev/null
++++ b/src/operation/small.rs
+@@ -0,0 +1,280 @@
++//! Copies small files several at a time. For them nearly all the time goes into waiting (creating
++//! the file, the answer of a server, flushing to disk) and not into moving data.
++//!
++//! This only runs ahead of the normal copy: a file that needs a decision or fails in any way is left
++//! to it, and gets its questions, fallbacks and error messages there.
++
++use std::fs::{self, File, FileTimes};
++use std::io::{self, Read, Write};
++use std::os::fd::AsRawFd;
++use std::os::unix::fs::MetadataExt;
++use std::path::{Path, PathBuf};
++use std::sync::Arc;
++
++use super::transfer::{self, DoneFile, Transfer};
++use super::{Controller, ControllerState};
++
++/// Files up to this size are copied ahead.
++pub const SMALL_SIZE: u64 = 1024 * 1024;
++/// How many at a time.
++pub const AT_ONCE: usize = 16;
++/// Limits of one round. Cancel and pause work between files, progress is shown after a round.
++pub const ROUND_FILES: usize = 256;
++pub const ROUND_BYTES: u64 = 64 * 1024 * 1024;
++/// How far to look for small files behind large ones and folders.
++pub const LOOK_AHEAD: usize = 4096;
++
++pub struct Job {
++    pub from: PathBuf,
++    pub to: PathBuf,
++    pub moving: bool,
++}
++
++pub struct SmallCopy {
++    /// Size and modification time of the original before it was read.
++    pub seen: (u64, Option<u128>),
++}
++
++/// The target disks that can be flushed as a whole, which is much faster than file by file.
++/// Opened before anything is written, so that `flush` reports every write error since then.
++#[derive(Debug, Default)]
++pub struct Disks(Vec<(u64, File)>);
++
++impl Disks {
++    pub fn open<'a>(dirs: impl IntoIterator<Item = &'a Path>) -> Self {
++        let mut disks: Vec<(u64, File)> = Vec::new();
++        for dir in dirs {
++            let Ok(dir) = File::open(dir) else { continue };
++            if let Ok(data) = dir.metadata()
++                && disks.iter().all(|(dev, _)| *dev != data.dev())
++                && flushes_as_a_whole(&dir)
++            {
++                disks.push((data.dev(), dir));
++            }
++        }
++        Self(disks)
++    }
++
++    pub fn is_empty(&self) -> bool {
++        self.0.is_empty()
++    }
++
++    pub fn contains(&self, dev: u64) -> bool {
++        self.0.iter().any(|(known, _)| *known == dev)
++    }
++
++    pub fn flush(&self) -> io::Result<()> {
++        for (_, dir) in &self.0 {
++            // SAFETY: the descriptor is open.
++            if unsafe { libc::syncfs(dir.as_raw_fd()) } == -1 {
++                return Err(io::Error::last_os_error());
++            }
++            // FAT and others only tell the drive to empty its own cache when a file is flushed
++            dir.sync_all()?;
++        }
++        Ok(())
++    }
++}
++
++/// Only file systems on a disk of this PC. For network shares and FUSE `syncfs` does not reach the
++/// disk behind them.
++fn flushes_as_a_whole(dir: &File) -> bool {
++    const EXFAT: i64 = 0x2011_BAB0;
++    const NTFS3: i64 = 0x7366_746e;
++    const BCACHEFS: i64 = 0xca45_1a4e;
++    // SAFETY: an all-zero statfs is valid, and the descriptor is open.
++    let kind = unsafe {
++        let mut data: libc::statfs = std::mem::zeroed();
++        if libc::fstatfs(dir.as_raw_fd(), &mut data) == -1 {
++            return false;
++        }
++        data.f_type as i64
++    };
++    [
++        libc::EXT4_SUPER_MAGIC as i64,
++        libc::BTRFS_SUPER_MAGIC as i64,
++        libc::XFS_SUPER_MAGIC as i64,
++        libc::F2FS_SUPER_MAGIC as i64,
++        libc::MSDOS_SUPER_MAGIC as i64,
++        libc::TMPFS_MAGIC as i64,
++        EXFAT,
++        NTFS3,
++        BCACHEFS,
++    ]
++    .contains(&kind)
++}
++
++/// Copies one file, or returns `None` and leaves nothing behind.
++pub fn copy(
++    job: &Job,
++    disks: &Disks,
++    transfer: Option<&Arc<Transfer>>,
++    controller: &Controller,
++) -> Option<SmallCopy> {
++    if controller.state() != ControllerState::Running {
++        return None;
++    }
++    let from = File::open(&job.from).ok()?;
++    let original = from.metadata().ok()?;
++    if !original.is_file() || original.len() > SMALL_SIZE {
++        return None;
++    }
++    if job.moving && fs::metadata(job.to.parent()?).ok()?.dev() == original.dev() {
++        // Needs no copy
++        return None;
++    }
++    super::actively_writing_add(job.to.clone());
++    // Fails if there is anything with this name
++    let copy = File::options()
++        .write(true)
++        .create_new(true)
++        .open(&job.to)
++        .ok()
++        .and_then(|to| {
++            let created = to.metadata().and_then(|data| data.created());
++            if let Some(transfer) = transfer {
++                transfer.file_started(&job.from, &job.to, transfer::nanos(created));
++            }
++            match fill(job, from, &original, to, disks, controller.verify()) {
++                Ok(file) => {
++                    let seen = (original.len(), file.mtime);
++                    if let Some(transfer) = transfer {
++                        transfer.file_done(&job.from, &file);
++                    }
++                    Some(SmallCopy { seen })
++                }
++                Err(err) => {
++                    log::info!("copying {} again: {err}", job.from.display());
++                    if fs::remove_file(&job.to).is_ok()
++                        && let Some(transfer) = transfer
++                    {
++                        transfer.file_removed(&job.to);
++                    }
++                    None
++                }
++            }
++        });
++    super::actively_writing_remove(&job.to);
++    copy
++}
++
++fn fill(
++    job: &Job,
++    from: File,
++    original: &fs::Metadata,
++    mut to: File,
++    disks: &Disks,
++    verify: bool,
++) -> io::Result<DoneFile> {
++    if let Err(err) = to.set_permissions(original.permissions())
++        && err.kind() != io::ErrorKind::Unsupported
++    {
++        log::warn!("failed to set permissions for {}: {err}", job.to.display());
++    }
++    let mut data = Vec::with_capacity(original.len() as usize + 1);
++    // A file that grows in the meantime is left to the normal copy
++    from.take(SMALL_SIZE + 1).read_to_end(&mut data)?;
++    if data.len() as u64 > SMALL_SIZE {
++        return Err(io::Error::other("no longer small"));
++    }
++    to.write_all(&data)?;
++    let mut times = FileTimes::new();
++    if let Ok(time) = original.modified() {
++        times = times.set_modified(time);
++    }
++    if let Ok(time) = original.accessed() {
++        times = times.set_accessed(time);
++    }
++    if let Err(err) = to.set_times(times) {
++        log::warn!("failed to set times for {}: {err}", job.to.display());
++    }
++    let safe = verify || !disks.contains(to.metadata()?.dev());
++    if safe {
++        to.sync_all()?;
++    }
++    if verify {
++        transfer::drop_cache(&to);
++        if fs::read(&job.to)? != data {
++            return Err(io::Error::other("the copy differs from the original"));
++        }
++    }
++    Ok(DoneFile {
++        to: job.to.clone(),
++        size: data.len() as u64,
++        mtime: transfer::nanos(original.modified()),
++        safe,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::os::unix::fs::PermissionsExt;
++    use std::time::{Duration, UNIX_EPOCH};
++
++    fn job(dir: &Path) -> Job {
++        Job {
++            from: dir.join("from"),
++            to: dir.join("to"),
++            moving: false,
++        }
++    }
++
++    #[test]
++    fn copies_content_time_and_permissions() {
++        let dir = tempfile::tempdir().unwrap();
++        let job = job(dir.path());
++        fs::write(&job.from, "data").unwrap();
++        let time = UNIX_EPOCH + Duration::from_secs(1000);
++        File::options()
++            .write(true)
++            .open(&job.from)
++            .unwrap()
++            .set_modified(time)
++            .unwrap();
++        fs::set_permissions(&job.from, fs::Permissions::from_mode(0o640)).unwrap();
++        let controller = Controller::default();
++        for verify in [false, true] {
++            controller.set_verify(verify);
++            for disks in [Disks::default(), Disks::open([dir.path()])] {
++                let copy = copy(&job, &disks, None, &controller).unwrap();
++                assert_eq!(copy.seen, (4, Some(1_000_000_000_000)));
++                assert_eq!(fs::read(&job.to).unwrap(), b"data");
++                let data = fs::metadata(&job.to).unwrap();
++                assert_eq!(data.modified().unwrap(), time);
++                assert_eq!(data.permissions().mode() & 0o777, 0o640);
++                disks.flush().unwrap();
++                fs::remove_file(&job.to).unwrap();
++            }
++        }
++    }
++
++    #[test]
++    fn leaves_everything_special_to_the_normal_copy() {
++        let dir = tempfile::tempdir().unwrap();
++        let mut job = job(dir.path());
++        let disks = Disks::default();
++        let controller = Controller::default();
++        assert!(copy(&job, &disks, None, &controller).is_none(), "missing");
++        fs::write(&job.from, "data").unwrap();
++        fs::write(&job.to, "other").unwrap();
++        assert!(copy(&job, &disks, None, &controller).is_none(), "exists");
++        assert_eq!(fs::read(&job.to).unwrap(), b"other");
++        fs::remove_file(&job.to).unwrap();
++        std::os::unix::fs::symlink("nowhere", &job.to).unwrap();
++        assert!(copy(&job, &disks, None, &controller).is_none(), "link");
++        fs::remove_file(&job.to).unwrap();
++        job.moving = true;
++        assert!(copy(&job, &disks, None, &controller).is_none(), "same disk");
++        job.moving = false;
++        controller.pause();
++        assert!(copy(&job, &disks, None, &controller).is_none(), "paused");
++        controller.unpause();
++        File::create(&job.from)
++            .unwrap()
++            .set_len(SMALL_SIZE + 1)
++            .unwrap();
++        assert!(copy(&job, &disks, None, &controller).is_none(), "large");
++        assert!(fs::symlink_metadata(&job.to).is_err());
++    }
++}

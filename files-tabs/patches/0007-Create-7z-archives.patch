@@ -1,0 +1,842 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Sat, 12 Dec 2026 17:03:40 +0100
+Subject: [PATCH 07/15] Create 7z archives
+
+With compression level, password, hidden file names and split size. The archive is made in a hidden
+folder and moved when it is complete, so no existing file is changed and no partial one is left.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01BLrpLiPgmkfEHZVNxmbkLD
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index 1104844..93cd7ff 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -47,6 +47,17 @@ resume = Fortsetzen
+ 
+ create-archive = Archiv erstellen
+ 
++compression-level = Kompressionsstufe
++compression-store = Speichern
++compression-fast = Schnell
++compression-normal = Normal
++compression-maximum = Maximum
++compression-ultra = Ultra
++hide-file-names = Dateinamen verbergen
++split-size = In Dateien aufteilen zu je
++split-none = Nicht aufteilen
++split-fat32 = 4 GB (passt auf FAT32)
++
+ ## Entpacken-Dialog
+ 
+ extract-password-required = Passwort erforderlich
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 35bee2e..f09d5b8 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -48,6 +48,17 @@ resume = Resume
+ ## Compress Dialog
+ create-archive = Create archive
+ 
++compression-level = Compression level
++compression-store = Store
++compression-fast = Fast
++compression-normal = Normal
++compression-maximum = Maximum
++compression-ultra = Ultra
++hide-file-names = Hide file names
++split-size = Split into files of
++split-none = Do not split
++split-fat32 = 4 GB (fits on FAT32)
++
+ ## Copy To Dialog
+ copy-to-title = Select copy destination
+ copy-to-button-label = Copy
+diff --git a/src/app.rs b/src/app.rs
+index 5ac96c6..9264b82 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -78,6 +78,7 @@ use crate::operation::{
+     Controller, ControllerState, Operation, OperationError, OperationErrorType, OperationQueue,
+     OperationSelection, QueueMove, ReplaceResult, copy_unique_path, is_queued,
+ };
++use crate::sevenzip::CreateOptions;
+ use crate::spawn_detached::spawn_detached;
+ use crate::tab::{self, HOVER_DURATION, HeadingOptions, SORT_OPTION_FALLBACK, Tab};
+ use crate::trash::{Trash, TrashExt};
+@@ -508,18 +509,32 @@ pub enum ContextPage {
+ 
+ #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+ pub enum ArchiveType {
++    SevenZip(CreateOptions),
+     Tgz,
+     #[default]
+     Zip,
+ }
+ 
+ impl ArchiveType {
+-    pub const fn all() -> &'static [Self] {
+-        &[Self::Tgz, Self::Zip]
++    /// The types that can be created. 7z needs 7-Zip to be installed.
++    pub fn all() -> Vec<Self> {
++        let mut types = vec![Self::Tgz, Self::Zip];
++        if crate::sevenzip::program().is_some() {
++            types.insert(0, Self::SevenZip(CreateOptions::default()));
++        }
++        types
++    }
++
++    fn target_exists(&self, path: &Path) -> bool {
++        match self {
++            Self::SevenZip(options) => crate::sevenzip::target_exists(path, *options),
++            Self::Tgz | Self::Zip => path.exists(),
++        }
+     }
+ 
+     pub const fn extension(&self) -> &str {
+         match self {
++            Self::SevenZip(_) => ".7z",
+             Self::Tgz => ".tgz",
+             Self::Zip => ".zip",
+         }
+@@ -5867,7 +5882,7 @@ impl Application for App {
+                     let extension = archive_type.extension();
+                     let name = format!("{name}{extension}");
+                     let path = to.join(&name);
+-                    if path.exists() {
++                    if archive_type.target_exists(&path) {
+                         dialog =
+                             dialog.tertiary_action(widget::text::body(fl!("file-already-exists")));
+                         None
+@@ -5880,7 +5895,9 @@ impl Application for App {
+                 };
+ 
+                 let archive_types = ArchiveType::all();
+-                let selected = archive_types.iter().position(|&x| x == *archive_type);
++                let selected = archive_types
++                    .iter()
++                    .position(|x| x.extension() == archive_type.extension());
+                 dialog = dialog
+                     .primary_action(
+                         widget::button::suggested(fl!("create"))
+@@ -5909,11 +5926,11 @@ impl Application for App {
+                                     )
+                                     .into(),
+                                 Element::from(widget::dropdown(
+-                                    archive_types,
++                                    archive_types.clone(),
+                                     selected,
+                                     move |index| index,
+                                 ))
+-                                .map(|index| {
++                                .map(move |index| {
+                                     Message::DialogUpdate(DialogPage::Compress {
+                                         paths: paths.clone(),
+                                         to: to.clone(),
+@@ -5930,7 +5947,7 @@ impl Application for App {
+                         .spacing(space_xxs),
+                     );
+ 
+-                if *archive_type == ArchiveType::Zip {
++                if *archive_type != ArchiveType::Tgz {
+                     let password_unwrapped = password.clone().unwrap_or_default();
+                     dialog = dialog.control(widget::column::with_children([
+                         widget::text::body(fl!("password")).into(),
+@@ -5950,6 +5967,23 @@ impl Application for App {
+                     ]));
+                 }
+ 
++                if let ArchiveType::SevenZip(options) = archive_type {
++                    let has_password = password.as_ref().is_some_and(|p| !p.is_empty());
++                    dialog = dialog.control(
++                        crate::sevenzip::create_controls(*options, has_password, space_xxs).map(
++                            move |options| {
++                                Message::DialogUpdate(DialogPage::Compress {
++                                    paths: paths.clone(),
++                                    to: to.clone(),
++                                    name: name.clone(),
++                                    archive_type: ArchiveType::SevenZip(options),
++                                    password: password.clone(),
++                                })
++                            },
++                        ),
++                    );
++                }
++
+                 dialog
+             }
+             DialogPage::EmptyTrash => widget::dialog()
+diff --git a/src/operation/mod.rs b/src/operation/mod.rs
+index 335ce14..a0a0ebf 100644
+--- a/src/operation/mod.rs
++++ b/src/operation/mod.rs
+@@ -706,7 +706,11 @@ impl Operation {
+     pub fn failed_text(&self, err: &str) -> String {
+         match self {
+             // The error says everything there is to know.
+-            Self::TestArchive { .. } => err.to_string(),
++            Self::TestArchive { .. }
++            | Self::Compress {
++                archive_type: ArchiveType::SevenZip(_),
++                ..
++            } => err.to_string(),
+             _ => format!("{self:#?}\n{err}"),
+         }
+     }
+@@ -765,6 +769,21 @@ impl Operation {
+ 
+         //TODO: IF ERROR, RETURN AN Operation THAT CAN UNDO THE CURRENT STATE
+         let paths: Result<OperationSelection, OperationError> = match self {
++            Self::Compress {
++                paths,
++                to,
++                archive_type: ArchiveType::SevenZip(options),
++                password,
++            } => compio::runtime::spawn_blocking(move || {
++                crate::sevenzip::create(&paths, &to, options, password.as_deref(), &controller).map(
++                    |selected| OperationSelection {
++                        ignored: paths,
++                        selected,
++                    },
++                )
++            })
++            .await
++            .map_err(wrap_compio_spawn_error)?,
+             Self::Compress {
+                 paths,
+                 to,
+@@ -800,6 +819,7 @@ impl Operation {
+                         }
+ 
+                         match archive_type {
++                            ArchiveType::SevenZip(_) => unreachable!("has its own match arm"),
+                             ArchiveType::Tgz => {
+                                 let mut archive = fs::File::create(&to)
+                                     .map(io::BufWriter::new)
+diff --git a/src/sevenzip.rs b/src/sevenzip.rs
+index 74cbca1..d4fb7a6 100644
+--- a/src/sevenzip.rs
++++ b/src/sevenzip.rs
+@@ -12,6 +12,7 @@ use std::process::{Child, Command, Stdio};
+ use std::time::Duration;
+ use std::{env, fs, thread};
+ 
++use cosmic::{Element, widget};
+ use mime_guess::Mime;
+ 
+ use crate::fl;
+@@ -199,6 +200,283 @@ pub fn extract(
+     ))
+ }
+ 
++/// How a new 7z archive is made.
++#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
++pub struct CreateOptions {
++    pub level: Level,
++    /// Encrypts the names as well. Only used with a password.
++    pub hide_names: bool,
++    pub split: Split,
++}
++
++#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
++pub enum Level {
++    Store,
++    Fast,
++    #[default]
++    Normal,
++    Maximum,
++    Ultra,
++}
++
++impl Level {
++    const ALL: [Self; 5] = [
++        Self::Store,
++        Self::Fast,
++        Self::Normal,
++        Self::Maximum,
++        Self::Ultra,
++    ];
++
++    fn switch(self) -> &'static str {
++        match self {
++            Self::Store => "-mx0",
++            Self::Fast => "-mx3",
++            Self::Normal => "-mx5",
++            Self::Maximum => "-mx7",
++            Self::Ultra => "-mx9",
++        }
++    }
++
++    fn label(self) -> String {
++        match self {
++            Self::Store => fl!("compression-store"),
++            Self::Fast => fl!("compression-fast"),
++            Self::Normal => fl!("compression-normal"),
++            Self::Maximum => fl!("compression-maximum"),
++            Self::Ultra => fl!("compression-ultra"),
++        }
++    }
++}
++
++/// Size of the files an archive is split into.
++#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
++pub enum Split {
++    #[default]
++    None,
++    Mb100,
++    Mb700,
++    Gb1,
++    /// The largest size in whole MB that FAT32 can store.
++    Fat32,
++    /// Small parts, so tests need no large files.
++    #[cfg(test)]
++    Kb100,
++}
++
++impl Split {
++    const ALL: [Self; 5] = [Self::None, Self::Mb100, Self::Mb700, Self::Gb1, Self::Fat32];
++
++    fn switch(self) -> Option<&'static str> {
++        match self {
++            Self::None => None,
++            Self::Mb100 => Some("-v100m"),
++            Self::Mb700 => Some("-v700m"),
++            Self::Gb1 => Some("-v1024m"),
++            Self::Fat32 => Some("-v4092m"),
++            #[cfg(test)]
++            Self::Kb100 => Some("-v100k"),
++        }
++    }
++
++    fn label(self) -> String {
++        match self {
++            Self::None => fl!("split-none"),
++            Self::Mb100 => "100 MB".to_string(),
++            Self::Mb700 => "700 MB".to_string(),
++            Self::Gb1 => "1 GB".to_string(),
++            Self::Fat32 => fl!("split-fat32"),
++            #[cfg(test)]
++            Self::Kb100 => "100 KB".to_string(),
++        }
++    }
++}
++
++/// The part of the dialog for a new archive that only applies to 7z.
++pub fn create_controls(
++    options: CreateOptions,
++    has_password: bool,
++    spacing: u16,
++) -> Element<'static, CreateOptions> {
++    let level = widget::dropdown(
++        Level::ALL.map(Level::label).to_vec(),
++        Level::ALL.iter().position(|&level| level == options.level),
++        move |index| CreateOptions {
++            level: Level::ALL[index],
++            ..options
++        },
++    );
++    let split = widget::dropdown(
++        Split::ALL.map(Split::label).to_vec(),
++        Split::ALL.iter().position(|&split| split == options.split),
++        move |index| CreateOptions {
++            split: Split::ALL[index],
++            ..options
++        },
++    );
++    let hide_names = widget::checkbox(options.hide_names && has_password)
++        .label(fl!("hide-file-names"))
++        .on_toggle_maybe(has_password.then_some(move |hide_names| CreateOptions {
++            hide_names,
++            ..options
++        }));
++    widget::column::with_children([
++        hide_names.into(),
++        widget::text::body(fl!("compression-level")).into(),
++        level.into(),
++        widget::text::body(fl!("split-size")).into(),
++        split.into(),
++    ])
++    .spacing(spacing)
++    .into()
++}
++
++/// Arguments that pack `names`, which are relative to the working directory, into `archive`.
++fn create_args(
++    archive: &Path,
++    names: &[PathBuf],
++    options: CreateOptions,
++    has_password: bool,
++) -> Vec<OsString> {
++    // Links are stored as links, and an unreadable file is an error instead of left out.
++    let mut switches = vec!["-t7z", "-snl", "-sse", options.level.switch()];
++    if has_password {
++        // Without a value: the program asks for the password.
++        switches.push("-p");
++        if options.hide_names {
++            switches.push("-mhe=on");
++        }
++    }
++    switches.extend(options.split.switch());
++    let mut args = command_args("a", &switches, archive);
++    // `./` keeps a name from being read as anything but a name.
++    args.extend(names.iter().map(|name| Path::new(".").join(name).into()));
++    args
++}
++
++/// Whether a new archive at `to` would replace something, or mix with the parts of another one.
++pub fn target_exists(to: &Path, options: CreateOptions) -> bool {
++    to.symlink_metadata().is_ok()
++        || (options.split != Split::None && part_path(to, 1).symlink_metadata().is_ok())
++}
++
++/// `name.7z.001`
++fn part_path(to: &Path, number: usize) -> PathBuf {
++    let mut path = to.as_os_str().to_owned();
++    path.push(format!(".{number:03}"));
++    path.into()
++}
++
++/// Packs `paths`, which are all below the folder of `to`, into a new 7z archive. Returns the files
++/// it consists of.
++///
++/// The archive is made in a hidden folder next to `to` and moved when it is complete. A failed or
++/// cancelled run leaves nothing behind, and an existing file is never changed.
++pub fn create(
++    paths: &[PathBuf],
++    to: &Path,
++    options: CreateOptions,
++    password: Option<&str>,
++    controller: &Controller,
++) -> Result<Vec<PathBuf>, OperationError> {
++    let from_io = |err: io::Error| OperationError::from_err(err, controller);
++    let to = std::path::absolute(to).map_err(from_io)?;
++    let (Some(root), Some(file_name)) = (to.parent(), to.file_name()) else {
++        return Err(generic(
++            format!("path {} has no parent directory", to.display()),
++            controller,
++        ));
++    };
++    if target_exists(&to, options) {
++        return Err(generic(fl!("file-already-exists"), controller));
++    }
++    let names = paths
++        .iter()
++        .map(|path| {
++            std::path::absolute(path)?
++                .strip_prefix(root)
++                .map(Path::to_path_buf)
++                .map_err(io::Error::other)
++        })
++        .collect::<io::Result<Vec<_>>>()
++        .map_err(from_io)?;
++
++    let temp = tempfile::Builder::new()
++        .prefix(".cosmic-files-7z-")
++        .tempdir_in(root)
++        .map_err(from_io)?;
++    let archive = temp.path().join(file_name);
++    let password = password.filter(|password| !password.is_empty());
++    let outcome = run(
++        Job {
++            args: create_args(&archive, &names, options, password.is_some()),
++            dir: root,
++            password,
++            writable: Some(temp.path()),
++        },
++        controller,
++    )?;
++    // A warning means that something is missing in the archive.
++    if let Some(problem) = outcome.problem() {
++        return Err(generic(problem.describe(&to), controller));
++    }
++
++    let moves: Vec<(PathBuf, PathBuf)> = if options.split == Split::None {
++        vec![(archive, to)]
++    } else {
++        (1..)
++            .map(|number| (part_path(&archive, number), part_path(&to, number)))
++            .take_while(|(from, _)| from.exists())
++            .collect()
++    };
++    if moves.is_empty() {
++        return Err(generic(fl!("archive-program-failed", code = 0), controller));
++    }
++    let mut created = Vec::new();
++    for (from, to) in moves {
++        if let Err(err) = rename_new(&from, &to) {
++            for path in created {
++                let _ = fs::remove_file(path);
++            }
++            return Err(from_io(err));
++        }
++        created.push(to);
++    }
++    Ok(created)
++}
++
++/// Renames a file, but fails if `to` exists.
++fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
++    #[cfg(target_os = "linux")]
++    {
++        use std::ffi::CString;
++        use std::os::unix::ffi::OsStrExt;
++        let from = CString::new(from.as_os_str().as_bytes())?;
++        let to = CString::new(to.as_os_str().as_bytes())?;
++        let result = unsafe {
++            libc::renameat2(
++                libc::AT_FDCWD,
++                from.as_ptr(),
++                libc::AT_FDCWD,
++                to.as_ptr(),
++                libc::RENAME_NOREPLACE,
++            )
++        };
++        if result == 0 {
++            return Ok(());
++        }
++        let err = io::Error::last_os_error();
++        // Some network and FUSE file systems cannot do it in one step.
++        if !matches!(err.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
++            return Err(err);
++        }
++    }
++    if to.symlink_metadata().is_ok() {
++        return Err(io::ErrorKind::AlreadyExists.into());
++    }
++    fs::rename(from, to)
++}
++
+ /// Checks archives of every supported type without extracting them.
+ pub fn test(
+     archives: &[PathBuf],
+diff --git a/src/sevenzip/tests.rs b/src/sevenzip/tests.rs
+index 80ba2bf..f1533a8 100644
+--- a/src/sevenzip/tests.rs
++++ b/src/sevenzip/tests.rs
+@@ -3,6 +3,7 @@
+ use std::time::Instant;
+ 
+ use super::*;
++use crate::app::ArchiveType;
+ use crate::operation::Operation;
+ 
+ const PASSWORD: &str = " pässwörd \"$x\\ ";
+@@ -685,3 +686,317 @@ fn failed_operations_do_not_show_the_password() {
+             .contains("hidden")
+     );
+ }
++
++#[test]
++fn create_arguments() {
++    let names = [PathBuf::from("-p"), PathBuf::from("@list")];
++    let options = CreateOptions {
++        level: Level::Ultra,
++        hide_names: true,
++        split: Split::Fat32,
++    };
++    let args = create_args(Path::new("/d/a.7z"), &names, options, true);
++    let args = strings(&args);
++    let (switches, files) = args.split_at(args.iter().position(|arg| *arg == "--").unwrap());
++    assert_eq!(files, ["--", "/d/a.7z", "./-p", "./@list"]);
++    for switch in [
++        "a", "-t7z", "-snl", "-sse", "-mx9", "-p", "-mhe=on", "-v4092m",
++    ] {
++        assert!(
++            switches.contains(&switch),
++            "{switch} is missing in {switches:?}"
++        );
++    }
++
++    let args = create_args(Path::new("/d/a.7z"), &names, CreateOptions::default(), true);
++    assert!(strings(&args).contains(&"-p"));
++    assert!(!strings(&args).contains(&"-mhe=on"));
++
++    // Names cannot be hidden without a password.
++    let args = create_args(Path::new("/d/a.7z"), &names, options, false);
++    let args = strings(&args);
++    let switches = &args[..args.iter().position(|arg| *arg == "--").unwrap()];
++    assert!(!switches.contains(&"-p"));
++    assert!(!switches.contains(&"-mhe=on"));
++}
++
++#[test]
++fn round_trip_with_password_hidden_names_and_split() {
++    require_program!();
++    let dir = tempfile::tempdir().unwrap();
++    let dir = dir.path();
++    let data = noise(300_000);
++    fs::create_dir(dir.join("sub")).unwrap();
++    fs::write(dir.join("sub/big.bin"), &data).unwrap();
++    let odd = ["-sdel", "@list", "a*[b]?.txt", " ümläut "];
++    for name in odd {
++        fs::write(dir.join(name), name).unwrap();
++    }
++    let mut paths: Vec<_> = odd.iter().map(|name| dir.join(name)).collect();
++    paths.push(dir.join("sub"));
++
++    let to = dir.join("-new*.7z");
++    let options = CreateOptions {
++        level: Level::Store,
++        hide_names: true,
++        split: Split::Kb100,
++    };
++    let controller = Controller::default();
++    let created = create(&paths, &to, options, Some(PASSWORD), &controller).unwrap();
++    assert_eq!(created.len(), 3);
++    assert_eq!(created[0], dir.join("-new*.7z.001"));
++    let mut expected: Vec<String> = odd.iter().map(ToString::to_string).collect();
++    expected.extend((1..=3).map(|n| format!("-new*.7z.00{n}")));
++    expected.push("sub".into());
++    expected.sort();
++    assert_eq!(names(dir), expected);
++
++    // The names are encrypted.
++    let find = |needle: &[u8]| {
++        created.iter().any(|part| {
++            fs::read(part)
++                .unwrap()
++                .windows(needle.len())
++                .any(|w| w == needle)
++        })
++    };
++    let utf16 =
++        |name: &str| -> Vec<u8> { name.encode_utf16().flat_map(u16::to_le_bytes).collect() };
++    assert!(!find(&utf16("big.bin")));
++
++    let out = dir.join("out");
++    assert_password_required(extract(&created[0], &out, None, &Controller::default()));
++    extract(&created[0], &out, Some(PASSWORD), &Controller::default()).unwrap();
++    for name in odd {
++        assert_eq!(fs::read_to_string(out.join(name)).unwrap(), name);
++    }
++    assert!(fs::read(out.join("sub/big.bin")).unwrap() == data);
++
++    // Without the option they can be found, so the check above means something.
++    let plain = CreateOptions::default();
++    let created = create(
++        &paths[4..],
++        &dir.join("b.7z"),
++        plain,
++        Some(PASSWORD),
++        &controller,
++    )
++    .unwrap();
++    let listing = Command::new(program().unwrap())
++        .arg("l")
++        .arg(&created[0])
++        .stdin(Stdio::null())
++        .output()
++        .unwrap();
++    assert!(String::from_utf8_lossy(&listing.stdout).contains("big.bin"));
++}
++
++#[test]
++fn create_leaves_existing_files_alone() {
++    require_program!();
++    let dir = tempfile::tempdir().unwrap();
++    let dir = dir.path();
++    fs::write(dir.join("a.txt"), "a").unwrap();
++    pack(dir, "a.7z", &[], &["a.txt"], "");
++    let before = fs::read(dir.join("a.7z")).unwrap();
++    fs::write(dir.join("b.7z.001"), "b").unwrap();
++
++    let split = CreateOptions {
++        split: Split::Kb100,
++        ..Default::default()
++    };
++    let paths = [dir.join("a.txt")];
++    let plain = CreateOptions::default();
++    message(create(
++        &paths,
++        &dir.join("a.7z"),
++        plain,
++        None,
++        &Controller::default(),
++    ));
++    message(create(
++        &paths,
++        &dir.join("b.7z"),
++        split,
++        None,
++        &Controller::default(),
++    ));
++    assert!(fs::read(dir.join("a.7z")).unwrap() == before);
++    assert_eq!(fs::read_to_string(dir.join("b.7z.001")).unwrap(), "b");
++
++    // Also if the file appears while the program runs.
++    fs::write(dir.join("from"), "new").unwrap();
++    assert!(rename_new(&dir.join("from"), &dir.join("a.7z")).is_err());
++    assert!(fs::read(dir.join("a.7z")).unwrap() == before);
++}
++
++#[test]
++fn create_fails_if_a_file_is_missing() {
++    require_program!();
++    let dir = tempfile::tempdir().unwrap();
++    let dir = dir.path();
++    fs::write(dir.join("a.txt"), "a").unwrap();
++    let paths = [dir.join("a.txt"), dir.join("missing.txt")];
++    let options = CreateOptions::default();
++    let text = message(create(
++        &paths,
++        &dir.join("a.7z"),
++        options,
++        None,
++        &Controller::default(),
++    ));
++    assert!(text.contains("missing.txt"), "{text}");
++    assert_eq!(names(dir), ["a.txt"]);
++}
++
++#[test]
++fn password_with_a_line_break_is_refused() {
++    require_program!();
++    let dir = tempfile::tempdir().unwrap();
++    let dir = dir.path();
++    fs::write(dir.join("a.txt"), "a").unwrap();
++    message(create(
++        &[dir.join("a.txt")],
++        &dir.join("a.7z"),
++        CreateOptions::default(),
++        Some("first\nsecond"),
++        &Controller::default(),
++    ));
++    assert_eq!(names(dir), ["a.txt"]);
++}
++
++/// Packs slowly enough to be interrupted, and checks the running child.
++#[cfg(target_os = "linux")]
++#[test]
++fn running_child_hides_the_password_pauses_and_cancels() {
++    require_program!();
++    let dir = tempfile::tempdir().unwrap();
++    let dir = dir.path();
++    fs::write(dir.join("big.bin"), noise(150_000_000)).unwrap();
++    let controller = Controller::default();
++    let job = {
++        let controller = controller.clone();
++        let (paths, to) = ([dir.join("big.bin")], dir.join("a.7z"));
++        let options = CreateOptions {
++            level: Level::Ultra,
++            hide_names: true,
++            split: Split::Kb100,
++        };
++        thread::spawn(move || create(&paths, &to, options, Some("visible-password"), &controller))
++    };
++
++    let process = wait_for(|| process_in(dir));
++    let args = wait_for(|| {
++        let args = fs::read(process.join("cmdline")).ok()?;
++        String::from_utf8_lossy(&args)
++            .contains("big.bin")
++            .then_some(args)
++    });
++    let args = String::from_utf8_lossy(&args).into_owned();
++    assert!(args.split('\0').any(|arg| arg == "-p"), "{args}");
++    assert!(!args.contains("visible-password"));
++    let environment = fs::read(process.join("environ")).unwrap_or_default();
++    assert!(!String::from_utf8_lossy(&environment).contains("visible-password"));
++
++    wait_for(|| (controller.progress() > 0.0).then_some(()));
++    assert!(controller.progress() < 1.0);
++    controller.pause();
++    wait_for(|| (process_state(&process)? == 'T').then_some(()));
++    controller.unpause();
++    wait_for(|| (process_state(&process)? != 'T').then_some(()));
++
++    // Also cancels while it is paused.
++    controller.pause();
++    wait_for(|| (process_state(&process)? == 'T').then_some(()));
++    controller.cancel();
++    message(job.join().unwrap());
++    assert!(controller.is_cancelled());
++    assert_eq!(process_in(dir), None);
++    assert_eq!(names(dir), ["big.bin"]);
++}
++
++#[cfg(target_os = "linux")]
++#[test]
++fn cancelled_extraction_leaves_nothing() {
++    require_program!();
++    let dir = tempfile::tempdir().unwrap();
++    let dir = dir.path();
++    fs::write(dir.join("zero.bin"), vec![0; 300_000_000]).unwrap();
++    pack(dir, "a.7z", &["-mx1"], &["zero.bin"], "");
++    let out = dir.join("out");
++    let is_partial = || fs::read_dir(&out).is_ok_and(|mut entries| entries.next().is_some());
++    // On a busy machine the program can finish before it is cancelled, then it starts again.
++    for _ in 0..50 {
++        let controller = Controller::default();
++        let job = {
++            let controller = controller.clone();
++            let (archive, out) = (dir.join("a.7z"), out.clone());
++            thread::spawn(move || extract(&archive, &out, None, &controller))
++        };
++        wait_for(|| (is_partial() || job.is_finished()).then_some(()));
++        let process = process_in(&out);
++        controller.cancel();
++        let result = job.join().unwrap();
++        if result.is_ok() {
++            fs::remove_dir_all(&out).unwrap();
++            continue;
++        }
++        assert_eq!(message(result), fl!("cancelled"));
++        assert!(controller.is_cancelled());
++        assert!(!process.is_some_and(|process| process.exists()));
++        assert_eq!(names(dir), ["a.7z", "zero.bin"]);
++        return;
++    }
++    panic!("the program was never cancelled in time");
++}
++
++#[compio::test]
++async fn operations_create_test_and_extract() {
++    require_program!();
++    let dir = tempfile::tempdir().unwrap();
++    let dir = dir.path();
++    fs::write(dir.join("a.txt"), "content").unwrap();
++    let (tx, _rx) = cosmic::iced::futures::channel::mpsc::channel(1);
++    let tx = tokio::sync::Mutex::new(tx).into();
++    let options = CreateOptions {
++        split: Split::Kb100,
++        ..Default::default()
++    };
++    let password = Some("pw".to_string());
++
++    let archive = dir.join("a.7z.001");
++    let selection = Operation::Compress {
++        paths: vec![dir.join("a.txt")],
++        to: dir.join("a.7z"),
++        archive_type: ArchiveType::SevenZip(options),
++        password: password.clone(),
++    }
++    .perform(&tx, Controller::default())
++    .await
++    .unwrap();
++    assert_eq!(selection.selected, [archive.clone()]);
++
++    Operation::TestArchive {
++        paths: Box::new([archive.clone()]),
++        password: password.clone(),
++    }
++    .perform(&tx, Controller::default())
++    .await
++    .unwrap();
++
++    // The second time the folder gets another name, as for the other types.
++    for _ in 0..2 {
++        let selection = Operation::Extract {
++            paths: Box::new([archive.clone()]),
++            to: dir.to_path_buf(),
++            password: password.clone(),
++        }
++        .perform(&tx, Controller::default())
++        .await
++        .unwrap();
++        let folder = &selection.selected[0];
++        assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), "content");
++    }
++    assert!(dir.join("a").exists());
++    assert_eq!(names(dir).len(), 4);
++}

@@ -1,0 +1,551 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Sat, 12 Dec 2026 17:11:55 +0100
+Subject: [PATCH 08/15] Handle RAR volumes, folders in selections and wrong
+ archive passwords
+
+Later RAR volumes are read with the first one. Items from different folders keep their folders in a
+7z. The password dialog says when the last password did not work. Links in read-only folders are
+restored or removed, and left over parts of a split archive are noticed before packing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01BLrpLiPgmkfEHZVNxmbkLD
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index 93cd7ff..c337c2a 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -89,6 +89,7 @@ tested-archive =
+         [one] „{ $name }“
+        *[other] { $items } Archiven
+     } gefunden
++wrong-password-or-damaged = Das Passwort ist falsch oder das Archiv ist beschädigt
+ password-line-break = Das Passwort darf keinen Zeilenumbruch enthalten
+ 
+ ## Dialog zum Leeren des Papierkorbs
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index f09d5b8..3d5c986 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -88,6 +88,7 @@ tested-archive = No errors found in {$items ->
+         [one] "{$name}"
+         *[other] {$items} archives
+     }
++wrong-password-or-damaged = The password is wrong or the archive is damaged
+ password-line-break = The password must not contain a line break
+ 
+ ## Empty Trash Dialog
+diff --git a/src/app.rs b/src/app.rs
+index 9264b82..3c0c1fa 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -6057,28 +6057,37 @@ impl Application for App {
+                         widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
+                     )
+             }
+-            DialogPage::ExtractPassword { id, password } => widget::dialog()
+-                .title(fl!("extract-password-required"))
+-                .icon(icon::from_name("dialog-error").size(64))
+-                .control(
+-                    widget::text_input("", password)
+-                        .password()
+-                        .on_input(move |password| {
+-                            Message::DialogUpdate(DialogPage::ExtractPassword { id: *id, password })
++            DialogPage::ExtractPassword { id, password } => {
++                let failed = self.failed_operations.get(id).map(|(op, ..)| op);
++                let mut dialog = widget::dialog().title(fl!("extract-password-required"));
++                if failed.is_some_and(Operation::had_password) {
++                    dialog = dialog.body(fl!("wrong-password-or-damaged"));
++                }
++                dialog
++                    .icon(icon::from_name("dialog-error").size(64))
++                    .control(
++                        widget::text_input("", password)
++                            .password()
++                            .on_input(move |password| {
++                                Message::DialogUpdate(DialogPage::ExtractPassword {
++                                    id: *id,
++                                    password,
++                                })
++                            })
++                            .on_submit(|_| Message::DialogComplete)
++                            .id(self.dialog_text_input.clone()),
++                    )
++                    .primary_action(
++                        widget::button::suggested(match failed {
++                            Some(Operation::TestArchive { .. }) => fl!("test-archive"),
++                            _ => fl!("extract-here"),
+                         })
+-                        .on_submit(|_| Message::DialogComplete)
+-                        .id(self.dialog_text_input.clone()),
+-                )
+-                .primary_action(
+-                    widget::button::suggested(match self.failed_operations.get(id) {
+-                        Some((Operation::TestArchive { .. }, ..)) => fl!("test-archive"),
+-                        _ => fl!("extract-here"),
+-                    })
+-                    .on_press(Message::DialogComplete),
+-                )
+-                .secondary_action(
+-                    widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
+-                ),
++                        .on_press(Message::DialogComplete),
++                    )
++                    .secondary_action(
++                        widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
++                    )
++            }
+             DialogPage::MountError {
+                 mounter_key: _,
+                 item: _,
+diff --git a/src/operation/mod.rs b/src/operation/mod.rs
+index a0a0ebf..064a839 100644
+--- a/src/operation/mod.rs
++++ b/src/operation/mod.rs
+@@ -711,17 +711,39 @@ impl Operation {
+                 archive_type: ArchiveType::SevenZip(_),
+                 ..
+             } => err.to_string(),
++            Self::Extract { paths, .. }
++                if paths
++                    .iter()
++                    .any(|path| crate::sevenzip::archive_stem(&file_name(path)).is_some()) =>
++            {
++                err.to_string()
++            }
+             _ => format!("{self:#?}\n{err}"),
+         }
+     }
+ 
+-    /// Failed operations are shown and kept, their passwords must not be.
++    /// Whether this archive operation was started with a password.
++    pub fn had_password(&self) -> bool {
++        matches!(
++            self,
++            Self::Extract {
++                password: Some(_),
++                ..
++            } | Self::TestArchive {
++                password: Some(_),
++                ..
++            }
++        )
++    }
++
++    /// Failed operations are shown and kept, their passwords must not be. An empty one stays.
+     pub fn without_password(mut self) -> Self {
+         if let Self::Compress { password, .. }
+         | Self::Extract { password, .. }
+         | Self::TestArchive { password, .. } = &mut self
++            && let Some(password) = password
+         {
+-            *password = None;
++            *password = String::new();
+         }
+         self
+     }
+@@ -1074,6 +1096,7 @@ impl Operation {
+                 compio::runtime::spawn(async move {
+                     let op_sel = compio::runtime::spawn_blocking(move || {
+                         let controller = controller_clone;
++                        let paths = crate::sevenzip::without_later_volumes(&paths);
+                         let total_paths = paths.len();
+                         let mut op_sel = OperationSelection::default();
+                         let mut dirty_fds = Vec::new();
+diff --git a/src/sevenzip.rs b/src/sevenzip.rs
+index d4fb7a6..4b32163 100644
+--- a/src/sevenzip.rs
++++ b/src/sevenzip.rs
+@@ -22,7 +22,7 @@ use crate::operation::{Controller, ControllerState, OperationError, OperationErr
+ const POLL_INTERVAL: Duration = Duration::from_millis(50);
+ 
+ /// How much of the program's error output is kept.
+-const MAX_ERROR_OUTPUT: usize = 256 * 1024;
++const MAX_ERROR_OUTPUT: usize = 16 * 1024 * 1024;
+ 
+ /// How many lines of the program's error output are shown to the user.
+ const MAX_ERROR_LINES: usize = 12;
+@@ -33,7 +33,8 @@ pub fn program() -> Option<PathBuf> {
+ }
+ 
+ fn find_program(path_var: &OsStr) -> Option<PathBuf> {
+-    ["7zz", "7z"].iter().find_map(|name| {
++    // `7z` first: on Debian and Ubuntu only that one uses the package with the RAR code.
++    ["7z", "7zz"].iter().find_map(|name| {
+         env::split_paths(path_var)
+             .filter(|dir| dir.is_absolute())
+             .map(|dir| dir.join(name))
+@@ -122,6 +123,36 @@ pub fn archive_stem(file_name: &str) -> Option<&str> {
+     Some(stem)
+ }
+ 
++/// Number of a RAR volume, as in `name.part2.rar`.
++fn rar_volume(file_name: &str) -> Option<u32> {
++    let (stem, ext) = file_name.rsplit_once('.')?;
++    let number = stem.strip_prefix(archive_stem(file_name)?)?.get(5..)?;
++    ext.eq_ignore_ascii_case("rar")
++        .then(|| number.parse().ok())
++        .flatten()
++}
++
++/// Leaves out the later volumes of RAR archives whose first volume is in `paths` as well. The
++/// program reads them together with the first one.
++pub fn without_later_volumes(paths: &[PathBuf]) -> Vec<PathBuf> {
++    let volume = |path: &Path| {
++        let name = path.file_name()?.to_str()?;
++        Some((path.with_file_name(archive_stem(name)?), rar_volume(name)?))
++    };
++    let first: Vec<PathBuf> = paths
++        .iter()
++        .filter_map(|path| volume(path))
++        .filter_map(|(archive, number)| (number == 1).then_some(archive))
++        .collect();
++    paths
++        .iter()
++        .filter(|path| {
++            !volume(path).is_some_and(|(archive, number)| number > 1 && first.contains(&archive))
++        })
++        .cloned()
++        .collect()
++}
++
+ /// Extracts `archive` into `new_dir`, which must not exist yet.
+ ///
+ /// Nothing is left behind after a cancel, a missing password or a full disk. If the archive is
+@@ -156,7 +187,10 @@ pub fn extract(
+         }
+     };
+ 
+-    let (errors, outside) = restore_links(new_dir, &outcome.errors).map_err(from_io)?;
++    let (errors, outside) = restore_links(new_dir, &outcome.errors)
++        // A dangerous link could not be removed.
++        .inspect_err(|_| remove_output(new_dir))
++        .map_err(from_io)?;
+     // The program only complained about links, which are dealt with now.
+     let only_links = outcome.code == Some(2) && !outcome.errors.is_empty() && errors.is_empty();
+     let outcome = Outcome { errors, ..outcome };
+@@ -349,8 +383,15 @@ fn create_args(
+     }
+     switches.extend(options.split.switch());
+     let mut args = command_args("a", &switches, archive);
+-    // `./` keeps a name from being read as anything but a name.
+-    args.extend(names.iter().map(|name| Path::new(".").join(name).into()));
++    // `./` keeps a name from being read as anything but a name. The program drops the folders of a
++    // name that starts with it, so it is only used for names without.
++    args.extend(names.iter().map(|name| {
++        if name.components().count() == 1 {
++            Path::new(".").join(name).into()
++        } else {
++            name.into()
++        }
++    }));
+     args
+ }
+ 
+@@ -360,6 +401,24 @@ pub fn target_exists(to: &Path, options: CreateOptions) -> bool {
+         || (options.split != Split::None && part_path(to, 1).symlink_metadata().is_ok())
+ }
+ 
++/// Whether any part of a split archive at `to` exists. A left over later part would end up among
++/// the new ones.
++fn any_part_exists(root: &Path, file_name: &OsStr) -> io::Result<bool> {
++    let prefix = [file_name.as_encoded_bytes(), b"."].concat();
++    for entry in fs::read_dir(root)? {
++        if let Some(number) = entry?
++            .file_name()
++            .as_encoded_bytes()
++            .strip_prefix(prefix.as_slice())
++            && number.len() >= 3
++            && number.iter().all(u8::is_ascii_digit)
++        {
++            return Ok(true);
++        }
++    }
++    Ok(false)
++}
++
+ /// `name.7z.001`
+ fn part_path(to: &Path, number: usize) -> PathBuf {
+     let mut path = to.as_os_str().to_owned();
+@@ -387,7 +446,9 @@ pub fn create(
+             controller,
+         ));
+     };
+-    if target_exists(&to, options) {
++    if target_exists(&to, options)
++        || (options.split != Split::None && any_part_exists(root, file_name).map_err(from_io)?)
++    {
+         return Err(generic(fl!("file-already-exists"), controller));
+     }
+     let names = paths
+@@ -484,23 +545,26 @@ pub fn test(
+     controller: &Controller,
+ ) -> Result<(), OperationError> {
+     let from_io = |err: io::Error| OperationError::from_err(err, controller);
++    let password = password.filter(|password| !password.is_empty());
++    let archives = without_later_volumes(archives);
+     let mut broken = Vec::new();
+-    for archive in archives {
++    for archive in &archives {
+         let archive = std::path::absolute(archive).map_err(from_io)?;
+         controller.set_progress(0.0);
+         let outcome = run(
+             Job {
+                 args: command_args("t", &[], &archive),
+                 dir: archive.parent().unwrap_or(Path::new("/")),
+-                password: password.filter(|password| !password.is_empty()),
++                password,
+                 writable: None,
+             },
+             controller,
+         )?;
+         match outcome.problem() {
+             None => (),
+-            // The dialog asks for the password and the test starts again.
+-            Some(Problem::PasswordRequired) => {
++            // The dialog asks for the password and the test starts again. One password may not fit
++            // all archives, then those it does not fit are listed.
++            Some(Problem::PasswordRequired) if password.is_none() || archives.len() == 1 => {
+                 return Err(Problem::PasswordRequired.into_error(&archive, controller));
+             }
+             Some(problem) => broken.push(problem.describe(&archive)),
+@@ -541,6 +605,8 @@ fn restore_links(root: &Path, errors: &str) -> io::Result<(String, Vec<String>)>
+             .and_then(|link| link.split_once(" : "))
+             .filter(|(_, target)| !target.contains(" : "))
+             .filter(|(path, _)| root.join(path).parent().is_some_and(Path::exists))
++            // A name that is not UTF-8 was changed when the output was read.
++            .filter(|_| !line.contains(char::REPLACEMENT_CHARACTER))
+         {
+             let link = root.join(path);
+             if leads_outside(&root, &link, Path::new(target)) {
+@@ -548,7 +614,7 @@ fn restore_links(root: &Path, errors: &str) -> io::Result<(String, Vec<String>)>
+                 continue;
+             }
+             if line.starts_with(REFUSED_SYMLINK) {
+-                match make_symlink(Path::new(target), &link) {
++                match in_writable_parent(&link, || make_symlink(Path::new(target), &link)) {
+                     Ok(()) => continue,
+                     Err(err) => log::warn!("failed to restore link {}: {err}", link.display()),
+                 }
+@@ -563,7 +629,7 @@ fn restore_links(root: &Path, errors: &str) -> io::Result<(String, Vec<String>)>
+             && let Ok(target) = fs::read_link(entry.path())
+             && leads_outside(&root, entry.path(), &target)
+         {
+-            fs::remove_file(entry.path())?;
++            in_writable_parent(entry.path(), || fs::remove_file(entry.path()))?;
+             let link = entry.path().strip_prefix(&root).unwrap_or(entry.path());
+             outside.push(fl!(
+                 "link-leads-outside",
+@@ -575,6 +641,25 @@ fn restore_links(root: &Path, errors: &str) -> io::Result<(String, Vec<String>)>
+     Ok((other_errors, outside))
+ }
+ 
++/// Runs `f`, which changes an entry in the folder of `path`, also if that folder is read-only.
++fn in_writable_parent(path: &Path, f: impl Fn() -> io::Result<()>) -> io::Result<()> {
++    let result = f();
++    #[cfg(unix)]
++    if let Err(err) = &result
++        && err.kind() == io::ErrorKind::PermissionDenied
++        && let Some(parent) = path.parent()
++    {
++        use std::os::unix::fs::PermissionsExt;
++        let permissions = fs::metadata(parent)?.permissions();
++        let writable = fs::Permissions::from_mode(permissions.mode() | 0o700);
++        fs::set_permissions(parent, writable)?;
++        let result = f();
++        fs::set_permissions(parent, permissions)?;
++        return result;
++    }
++    result
++}
++
+ /// Whether a link at `link` to `target` points to something that is not below `root`.
+ fn leads_outside(root: &Path, link: &Path, target: &Path) -> bool {
+     // Links in the path of the link itself count as well.
+@@ -751,7 +836,11 @@ impl Problem {
+     fn describe(&self, archive: &Path) -> String {
+         let name = archive.file_name().unwrap_or_default().to_string_lossy();
+         match self {
+-            Self::PasswordRequired => fl!("extract-password-required"),
++            Self::PasswordRequired => fl!(
++                "archive-failed",
++                name = name,
++                details = fl!("wrong-password-or-damaged")
++            ),
+             Self::UnsupportedMethod => {
+                 let is_rar = archive
+                     .extension()
+@@ -835,7 +924,7 @@ fn run(job: Job<'_>, controller: &Controller) -> Result<Outcome, OperationError>
+             let room = MAX_ERROR_OUTPUT - errors.len();
+             errors.extend_from_slice(&bytes[..bytes.len().min(room)]);
+         });
+-        String::from_utf8_lossy(&errors).into_owned()
++        finish_errors(errors)
+     });
+ 
+     if let Some(password) = job.password
+@@ -881,6 +970,19 @@ fn run(job: Job<'_>, controller: &Controller) -> Result<Outcome, OperationError>
+     })
+ }
+ 
++/// Error output that was cut ends with a line that counts as an error, not with half a line.
++fn finish_errors(mut errors: Vec<u8>) -> String {
++    if errors.len() >= MAX_ERROR_OUTPUT {
++        let end = errors
++            .iter()
++            .rposition(|&b| b == b'\n')
++            .map_or(0, |i| i + 1);
++        errors.truncate(end);
++        errors.extend(b"...\n");
++    }
++    String::from_utf8_lossy(&errors).into_owned()
++}
++
+ fn read_all(reader: Option<impl Read>, mut f: impl FnMut(&[u8])) {
+     let Some(mut reader) = reader else { return };
+     let mut buffer = [0; 4096];
+diff --git a/src/sevenzip/tests.rs b/src/sevenzip/tests.rs
+index f1533a8..5c5661c 100644
+--- a/src/sevenzip/tests.rs
++++ b/src/sevenzip/tests.rs
+@@ -142,6 +142,10 @@ fn finds_the_program_on_the_path() {
+         fs::set_permissions(dir.path().join("7z"), fs::Permissions::from_mode(0o755)).unwrap();
+     }
+     assert_eq!(find_program(path_var), Some(dir.path().join("7z")));
++    fs::copy(dir.path().join("7z"), dir.path().join("7zz")).unwrap();
++    assert_eq!(find_program(path_var), Some(dir.path().join("7z")));
++    fs::remove_file(dir.path().join("7z")).unwrap();
++    assert_eq!(find_program(path_var), Some(dir.path().join("7zz")));
+     assert_eq!(find_program(OsStr::new("")), None);
+ }
+ 
+@@ -674,7 +678,7 @@ fn tests_archives_of_every_type() {
+ #[test]
+ fn failed_operations_do_not_show_the_password() {
+     let operation = Operation::Extract {
+-        paths: Box::new([PathBuf::from("a.7z")]),
++        paths: Box::new([PathBuf::from("a.zip")]),
+         to: PathBuf::from("/"),
+         password: Some("hidden".into()),
+     };
+@@ -800,6 +804,7 @@ fn create_leaves_existing_files_alone() {
+     pack(dir, "a.7z", &[], &["a.txt"], "");
+     let before = fs::read(dir.join("a.7z")).unwrap();
+     fs::write(dir.join("b.7z.001"), "b").unwrap();
++    fs::write(dir.join("c.7z.005"), "c").unwrap();
+ 
+     let split = CreateOptions {
+         split: Split::Kb100,
+@@ -823,6 +828,14 @@ fn create_leaves_existing_files_alone() {
+     ));
+     assert!(fs::read(dir.join("a.7z")).unwrap() == before);
+     assert_eq!(fs::read_to_string(dir.join("b.7z.001")).unwrap(), "b");
++    message(create(
++        &paths,
++        &dir.join("c.7z"),
++        split,
++        None,
++        &Controller::default(),
++    ));
++    assert!(!dir.join("c.7z.001").exists());
+ 
+     // Also if the file appears while the program runs.
+     fs::write(dir.join("from"), "new").unwrap();
+@@ -1000,3 +1013,97 @@ async fn operations_create_test_and_extract() {
+     assert!(dir.join("a").exists());
+     assert_eq!(names(dir).len(), 4);
+ }
++
++#[test]
++fn items_from_different_folders_keep_their_folders() {
++    require_program!();
++    let dir = tempfile::tempdir().unwrap();
++    let dir = dir.path();
++    let files = ["@top", "-b/readme", "@c/readme"];
++    for file in files {
++        fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
++        fs::write(dir.join(file), file).unwrap();
++    }
++    let controller = Controller::default();
++    let options = CreateOptions::default();
++    let to = dir.join("a.7z");
++    create(&files.map(|f| dir.join(f)), &to, options, None, &controller).unwrap();
++    let out = dir.join("out");
++    extract(&to, &out, None, &controller).unwrap();
++    for file in files {
++        assert_eq!(fs::read_to_string(out.join(file)).unwrap(), file);
++    }
++}
++
++#[test]
++fn one_password_does_not_have_to_fit_all_tested_archives() {
++    require_program!();
++    let dir = tempfile::tempdir().unwrap();
++    let dir = dir.path();
++    fs::write(dir.join("a.txt"), "a").unwrap();
++    pack(dir, "one.7z", &["-p", "-mhe=on"], &["a.txt"], "one\n");
++    pack(dir, "two.7z", &["-p", "-mhe=on"], &["a.txt"], "two\n");
++    let paths = [dir.join("one.7z"), dir.join("two.7z")];
++    assert_password_required(test(&paths, None, &Controller::default()));
++    let text = message(test(&paths, Some("one"), &Controller::default()));
++    assert!(
++        text.contains("two.7z") && !text.contains("one.7z"),
++        "{text}"
++    );
++}
++
++#[test]
++fn later_rar_volumes_are_read_with_the_first() {
++    let paths = |names: &[&str]| -> Vec<PathBuf> { names.iter().map(PathBuf::from).collect() };
++    assert_eq!(
++        without_later_volumes(&paths(&[
++            "/d/a.part2.rar",
++            "/d/a.part01.rar",
++            "/d/b.part2.rar",
++            "/e/a.part2.rar",
++            "/d/a.rar",
++            "/d/a.zip",
++        ])),
++        paths(&[
++            "/d/a.part01.rar",
++            "/d/b.part2.rar",
++            "/e/a.part2.rar",
++            "/d/a.rar",
++            "/d/a.zip",
++        ])
++    );
++}
++
++#[cfg(unix)]
++#[test]
++fn links_in_read_only_folders() {
++    use std::os::unix::fs::{PermissionsExt, symlink};
++    let dir = tempfile::tempdir().unwrap();
++    let root = dir.path();
++    let locked = root.join("locked");
++    fs::create_dir(&locked).unwrap();
++    symlink("/", locked.join("bad")).unwrap();
++    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
++
++    let refused = "ERROR: Dangerous symbolic link path was ignored : ";
++    let errors = format!("{refused}locked/up : ../x\n{refused}locked/\u{FFFD} : ../x\n");
++    let (rest, outside) = restore_links(root, &errors).unwrap();
++    assert_eq!(names(&locked), ["up"]);
++    assert_eq!(outside.len(), 1);
++    // The second name is not the real one, so that link stays an error.
++    assert_eq!(rest, format!("{refused}locked/\u{FFFD} : ../x\n"));
++    assert_eq!(
++        locked.metadata().unwrap().permissions().mode() & 0o777,
++        0o555
++    );
++    remove_output(&locked);
++    assert!(!locked.exists());
++}
++
++#[test]
++fn cut_error_output_is_an_error() {
++    let mut errors = b"first\n".to_vec();
++    errors.resize(MAX_ERROR_OUTPUT, b'x');
++    assert_eq!(finish_errors(errors), "first\n...\n");
++    assert_eq!(finish_errors(b"first\nsecond".to_vec()), "first\nsecond");
++}
