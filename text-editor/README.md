@@ -252,7 +252,7 @@ Editing, Undo, a search hit or a column selection inside a fold opens it again.
 
 Markdown preview is requested for COSMIC itself in
 [cosmic-edit #247](https://github.com/pop-os/cosmic-edit/issues/247), session restore in
-[cosmic-edit #94](https://github.com/pop-os/cosmic-edit/issues/94). Add a 👍 if you want them too.
+[cosmic-edit #94](https://github.com/pop-os/cosmic-edit/issues/94).
 
 ## Install
 

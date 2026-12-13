@@ -291,11 +291,11 @@ Run the tests with `./test.sh` (`./test.sh --fast` skips the Rust builds). See
 
 ## Upstream requests
 
-These features belong in COSMIC itself, and this repo is meant as a working example for that.
-COSMIC does not accept pull requests with AI-generated content, so they are proposed as feature
-requests instead. Add a 👍 or your use case if you want them too:
+These issues in System76's projects track some of the features that this repo implements, in whole or
+in part. They show where a feature may come to COSMIC itself; this repo is not part of that work.
+Questions and problems with this repo belong in [its own issues](https://github.com/jwillmer/cosmic-ext-desktop-extras/issues).
 
-| Feature | Upstream |
+| Feature in this repo | Tracked upstream in |
 |---|---|
 | One item per window, with its title | [cosmic-applets #297](https://github.com/pop-os/cosmic-applets/issues/297) |
 | Live preview on hover | [cosmic-applets #1405](https://github.com/pop-os/cosmic-applets/issues/1405) |
@@ -320,9 +320,7 @@ requests instead. Add a 👍 or your use case if you want them too:
 | Say which file could not be copied, and why | [cosmic-files #998](https://github.com/pop-os/cosmic-files/issues/998) |
 | A list of transfers that survives a restart | [cosmic-files #2189](https://github.com/pop-os/cosmic-files/issues/2189) (asks for more than this repo does) |
 | 7z and RAR archives in Files | [cosmic-files #1009](https://github.com/pop-os/cosmic-files/issues/1009) |
-| A folder's own icon in Files | [cosmic-files #591](https://github.com/pop-os/cosmic-files/issues/591), [cosmic-files #1427](https://github.com/pop-os/cosmic-files/issues/1427) ([how this repo does it](https://github.com/pop-os/cosmic-files/issues/1427#issuecomment-7047608235)) |
-
-Overview for the COSMIC community: [Show and tell discussion](https://github.com/pop-os/cosmic-epoch/discussions/4002).
+| A folder's own icon in Files | [cosmic-files #591](https://github.com/pop-os/cosmic-files/issues/591), [cosmic-files #1427](https://github.com/pop-os/cosmic-files/issues/1427) (closed as a duplicate) |
 
 ## Credits and license
 
