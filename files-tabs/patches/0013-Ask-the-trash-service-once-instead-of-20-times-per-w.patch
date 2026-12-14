@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 23:43:12 +0100
-Subject: [PATCH 13/21] Ask the trash service once instead of 20 times per
+Subject: [PATCH 13/22] Ask the trash service once instead of 20 times per
  window
 
 The sidebar asks whether the trash is empty about 20 times while a window opens, and the window stands

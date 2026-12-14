@@ -14,7 +14,8 @@ were tested on. It also:
 - remembers the view of every folder, shows [pictures](#photo-folders) as a large grid, and has a preview and a
   way to pick the best ones
 - opens, tests and creates [7z archives](#archives), and opens RAR and ISO files
-- opens windows faster when many drives or network shares are connected
+- opens windows faster when many drives or network shares are connected, and folders with many pictures on a
+  hard disk. A folder that takes a moment shows a loading bar instead of nothing
 - gives folders [their own icon](#folder-icons)
 
 The counts need the Taskbar; everything else works without it.

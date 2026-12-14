@@ -172,6 +172,15 @@ Time until a window shows its first picture, with 18 network shares, five runs e
 | Stock COSMIC Files | 1.0 to 2.9 |
 | Remembered answer | 0.2 to 0.5 |
 
+## Opening a folder
+
+The type of a file comes from its name when only one type fits. COSMIC Files reads the start of every file before
+it looks at the name, which changes nothing in that case. Measured on a hard disk with 344 pictures that were not
+read before: 2.8 seconds for these reads, 0.5 seconds for all the rest.
+
+While a folder is being read, the tab shows a moving bar, from 0.2 seconds on so that fast folders do not flicker.
+A local folder that cannot be read says so instead of "Empty folder".
+
 ## Lists and messages
 
 `src/operation/words.rs` (texts) and `src/operation_list.rs` (widgets) keep dialogs and the history readable with

@@ -1,0 +1,297 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Mon, 14 Dec 2026 15:33:25 +0100
+Subject: [PATCH 22/22] Open folders faster and show that a folder is loading
+
+The start of every file was read to find its type, also when the name had already decided it. On a hard
+disk that took seconds for a folder of pictures. A folder that still takes a moment shows a bar instead of
+nothing, and one that cannot be read says so instead of looking empty.
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index 799455e..7fe5ebd 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -2,6 +2,8 @@ cosmic-files = COSMIC Dateien
+ empty-folder = Leerer Ordner
+ empty-folder-hidden = Leerer Ordner (hat versteckte Elemente)
+ no-results = Keine Ergebnisse gefunden
++loading-folder = Ordner wird geladen ...
++unreadable-folder = Dieser Ordner kann nicht gelesen werden
+ filesystem = Dateisystem
+ home = Benutzerordner
+ networks = Netzwerke
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 6d4a546..4001d86 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -4,6 +4,8 @@ keywords = Folder;Manager;
+ empty-folder = Empty folder
+ empty-folder-hidden = Empty folder (has hidden items)
+ no-results = No results found
++loading-folder = Loading folder...
++unreadable-folder = This folder cannot be read
+ filesystem = Filesystem
+ home = Home
+ networks = Networks
+diff --git a/src/mime_icon.rs b/src/mime_icon.rs
+index 26d899d..3c40fd4 100644
+--- a/src/mime_icon.rs
++++ b/src/mime_icon.rs
+@@ -70,6 +70,17 @@ pub fn mime_for_path(
+ ) -> Mime {
+     let path = path.as_ref();
+     let mime_icon_cache = MIME_ICON_CACHE.lock().unwrap();
++    // A name that fits one type decides it, whatever is in the file. The guess below knows that too, but
++    // only after it has read the file, which takes seconds for a folder of pictures on a hard disk.
++    if metadata_opt.is_some_and(fs::Metadata::is_file)
++        && let Some(file_name) = path.file_name().and_then(std::ffi::OsStr::to_str)
++        && let [mime] = &mime_icon_cache
++            .shared_mime_info
++            .get_mime_types_from_file_name(file_name)[..]
++        && *mime != mime_guess::mime::APPLICATION_OCTET_STREAM
++    {
++        return mime.clone();
++    }
+     // Try the shared mime info cache first
+     let mut gb = mime_icon_cache.shared_mime_info.guess_mime_type();
+     gb.zero_size(false);
+@@ -132,3 +143,34 @@ pub fn is_mime_subclass_of(mime_type: &Mime, base: &Mime) -> bool {
+         .shared_mime_info
+         .mime_type_subclass(mime_type, base)
+ }
++
++#[cfg(all(test, unix))]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_name_gives_the_same_type_as_reading_the_file() {
++        let dir = tempfile::tempdir().unwrap();
++        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
++        for (name, data) in [
++            ("a.jpg", &png[..]),
++            ("b.JPG", png),
++            ("c.txt", b"text"),
++            ("d.ts", b"let a = 1;"),
++            ("e", png),
++            ("f.unknown-type", b"text"),
++            ("g.png", b""),
++            ("h.desktop", b"[Desktop Entry]"),
++        ] {
++            let path = dir.path().join(name);
++            fs::write(&path, data).unwrap();
++            let metadata = fs::metadata(&path).unwrap();
++            // Without metadata the file is always read
++            assert_eq!(
++                mime_for_path(&path, Some(&metadata), false),
++                mime_for_path(&path, None, false),
++                "{name}"
++            );
++        }
++    }
++}
+diff --git a/src/tab.rs b/src/tab.rs
+index 0bf7f92..ac1f1c3 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -70,6 +70,8 @@ pub const HOVER_DURATION: Duration = Duration::from_millis(1600);
+ pub const TYPE_SELECT_TIMEOUT: Duration = Duration::from_millis(1000);
+ //TODO: best limit for search items
+ const MAX_SEARCH_LATENCY: Duration = Duration::from_millis(20);
++/// Folders that are read faster than this show no loading bar.
++const LOADING_DELAY: Duration = Duration::from_millis(200);
+ const MAX_SEARCH_RESULTS: usize = 200;
+ //TODO: configurable thumbnail size?
+ pub const THUMBNAIL_SIZE: u32 = (ICON_SIZE_GRID as u32) * (ICON_SCALE_MAX as u32);
+@@ -367,6 +369,8 @@ pub enum Command {
+ pub enum Message {
+     AddNetworkDrive,
+     AutoScroll(Option<f32>),
++    /// The folder takes a moment to read
++    StillLoading,
+     Click(Option<usize>),
+     DoubleClick(Option<usize>),
+     ClickRelease(Option<usize>),
+@@ -556,6 +560,8 @@ pub struct Tab {
+     pub history_i: usize,
+     pub history: Vec<Location>,
+     pub config: TabConfig,
++    /// Show that the folder is being read
++    is_loading: bool,
+     /// Mostly pictures or videos when the folder was opened
+     pub(crate) is_photos: bool,
+     pub thumb_config: ThumbCfg,
+@@ -668,6 +674,7 @@ impl Tab {
+             history_i: 0,
+             history,
+             config,
++            is_loading: false,
+             is_photos: false,
+             thumb_config,
+             sort_name,
+@@ -1258,6 +1265,7 @@ impl Tab {
+         self.location_title = self.location.title();
+         self.edit_location = None;
+         self.items_opt = None;
++        self.is_loading = false;
+         self.is_photos &= is_same_folder;
+         self.gallery = false;
+         self.marks.leave_folder();
+@@ -1520,6 +1528,7 @@ impl Tab {
+                     }
+                 }
+             }
++            Message::StillLoading => self.is_loading = self.items_opt.is_none(),
+             Message::ContextAction(action) => {
+                 commands.push(Command::Action(action));
+             }
+@@ -3261,6 +3270,44 @@ impl Tab {
+         column.into()
+     }
+ 
++    /// Whether the folder could not be read. Only known for local folders.
++    fn is_unreadable(&self) -> bool {
++        self.parent_item_opt.as_ref().is_some_and(|folder| {
++            matches!(
++                folder.metadata,
++                ItemMetadata::Path {
++                    children_opt: None,
++                    ..
++                }
++            ) && !matches!(folder.dir_size, DirSize::NotDirectory)
++        })
++    }
++
++    /// In place of the files while the folder is being read: nothing at first, so that fast folders do
++    /// not flicker, then a moving bar.
++    fn loading_view(&self) -> Element<'_, Message> {
++        let content = if self.is_loading {
++            widget::column::with_children([
++                widget::text::body(fl!("loading-folder")).into(),
++                widget::progress_bar::indeterminate_linear()
++                    .width(Length::Fixed(240.0))
++                    .into(),
++            ])
++        } else {
++            widget::column::with_capacity(0)
++        };
++        mouse_area::MouseArea::new(
++            widget::container(
++                content
++                    .align_x(Alignment::Center)
++                    .spacing(theme::spacing().space_xs),
++            )
++            .center(Length::Fill),
++        )
++        .on_press(|_| Message::Click(None))
++        .into()
++    }
++
+     pub fn empty_view(&self, has_hidden: bool) -> Element<'_, Message> {
+         let cosmic_theme::Spacing { space_xxs, .. } = theme::spacing();
+ 
+@@ -3275,6 +3322,8 @@ impl Tab {
+                         fl!("empty-folder-hidden")
+                     } else if matches!(self.location, Location::Search(..)) {
+                         fl!("no-results")
++                    } else if self.is_unreadable() {
++                        fl!("unreadable-folder")
+                     } else {
+                         fl!("empty-folder")
+                     })
+@@ -3394,6 +3443,9 @@ impl Tab {
+         let mut drag_s_i = 0;
+ 
+         let mut column = widget::column::with_capacity(2);
++        if self.items_opt.is_none() && !matches!(self.mode, Mode::Desktop) {
++            return (None, self.loading_view(), false);
++        }
+         if let Some(items) = self.column_sort() {
+             let mut count = 0;
+             let mut col = 0;
+@@ -3707,6 +3759,9 @@ impl Tab {
+         };
+ 
+         let mut drag_items = Vec::new();
++        if self.items_opt.is_none() && !matches!(self.mode, Mode::Desktop) {
++            return (None, self.loading_view(), false);
++        }
+         if let Some(items) = self.column_sort() {
+             let mut count = 0;
+             let mut hidden = 0;
+@@ -4572,6 +4627,19 @@ impl Tab {
+         let jobs = self.thumb_config.jobs.get() as usize;
+         let mut subscriptions = Vec::with_capacity(jobs + 3);
+ 
++        if self.items_opt.is_none() && !self.is_loading {
++            subscriptions.push(Subscription::run_with(self.location.clone(), |_| {
++                stream::channel(
++                    1,
++                    |mut output: futures::channel::mpsc::Sender<_>| async move {
++                        tokio::time::sleep(LOADING_DELAY).await;
++                        let _ = output.send(Message::StillLoading).await;
++                        std::future::pending().await
++                    },
++                )
++            }));
++        }
++
+         if let Some(items) = &self.items_opt {
+             //TODO: move to function
+             let visible_rect = {
+@@ -5474,6 +5542,55 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn a_folder_is_only_loading_until_its_files_are_there() -> io::Result<()> {
++        let fs = simple_fs(NUM_FILES, 0, NUM_DIRS, 0, NAME_LEN)?;
++        let path = fs.path();
++        let mut tab = Tab::new(
++            Location::Path(path.into()),
++            TabConfig::default(),
++            ThumbCfg::default(),
++            None,
++            widget::Id::unique(),
++            None,
++        );
++        tab.update(Message::StillLoading, Modifiers::empty());
++        assert!(tab.is_loading);
++        tab.change_location(&Location::Path(path.join("other")), None);
++        assert!(!tab.is_loading);
++        // The timer of a folder can end right after its files arrived
++        tab.set_items(Vec::new());
++        tab.update(Message::StillLoading, Modifiers::empty());
++        assert!(!tab.is_loading);
++        Ok(())
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn a_folder_that_cannot_be_read_is_not_called_empty() -> io::Result<()> {
++        use std::os::unix::fs::PermissionsExt;
++        let fs = empty_fs()?;
++        let location = Location::Path(fs.path().into());
++        let mut tab = Tab::new(
++            location.clone(),
++            TabConfig::default(),
++            ThumbCfg::default(),
++            None,
++            widget::Id::unique(),
++            None,
++        );
++        for (mode, unreadable) in [(0o700, false), (0o000, true)] {
++            std::fs::set_permissions(fs.path(), std::fs::Permissions::from_mode(mode))?;
++            let is_readable = std::fs::read_dir(fs.path()).is_ok();
++            let (parent_item_opt, items) = location.scan(TabConfig::default().icon_sizes);
++            tab.parent_item_opt = parent_item_opt;
++            tab.set_items(items);
++            // Root can read everything
++            assert_eq!(tab.is_unreadable(), unreadable && !is_readable);
++        }
++        std::fs::set_permissions(fs.path(), std::fs::Permissions::from_mode(0o700))
++    }
++
+     #[test]
+     fn tab_click_single_selects_item() -> io::Result<()> {
+         // Select the second directory with no keys held down
