@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Mon, 14 Dec 2026 15:11:01 +0100
+Subject: [PATCH 21/21] Switch between grid and list by right click, and open
+ photo folders as a list
+
+The menu of the folder has both views, the menu of a file the other one, because a long list has
+no empty space to click on. Photo folders open like any other unless the setting is on. Picking the
+grid there shows the pictures large, and the folder keeps it.
+
+diff --git a/src/app.rs b/src/app.rs
+index 67689b2..e8c5f74 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1937,6 +1937,12 @@ impl App {
+         )
+     }
+ 
++    fn has_large_grid(&self, entity: Entity) -> bool {
++        self.tab_model.data::<Tab>(entity).is_some_and(|tab| {
++            folder_view::has_large_grid(tab.is_photos, self.config.photo_folders, &self.config.tab)
++        })
++    }
++
+     /// Other windows change the folder views too. Only called when a folder is opened or changed.
+     fn load_folder_views(&mut self) {
+         if let Some(handler) = &self.state_handler
+@@ -5423,10 +5429,11 @@ impl Application for App {
+                     }
+ 
+                 }
++                let large_grid = self.has_large_grid(entity);
+                 return self.change_folder_view(
+                     Some(entity),
+                     |views, location, photos, default, mut tab| {
+-                        tab.view = view;
++                        folder_view::switch(&mut tab, view, large_grid, &default);
+                         folder_view::remember(views, location, photos, default, &tab);
+                     },
+                 );
+@@ -5553,11 +5560,10 @@ impl Application for App {
+             },
+             Message::ZoomDefault(entity_opt) => {
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+-                let is_photos = self.config.photo_folders
+-                    && (self.tab_model.data::<Tab>(entity)).is_some_and(|tab| tab.is_photos);
++                let large_grid = self.has_large_grid(entity);
+                 return self.zoom(Some(entity), |view, icon_sizes| {
+                     zoom_to_default(view, icon_sizes);
+-                    if is_photos && view == View::Grid {
++                    if large_grid && view == View::Grid {
+                         icon_sizes.grid = folder_view::PHOTO_ZOOM;
+                     }
+                 });
+diff --git a/src/config.rs b/src/config.rs
+index 56321f6..b562f0d 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -291,7 +291,7 @@ impl Default for Config {
+             type_to_search: TypeToSearch::Recursive,
+             parallel_transfers: false,
+             verify_transfers: false,
+-            photo_folders: true,
++            photo_folders: false,
+         }
+     }
+ }
+diff --git a/src/folder_view.rs b/src/folder_view.rs
+index 51362b5..a416a95 100644
+--- a/src/folder_view.rs
++++ b/src/folder_view.rs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+ 
+-//! Remembers grid or list and the icon size per folder, and opens folders that mostly hold pictures
+-//! or videos as a large grid.
++//! Remembers grid or list and the icon size per folder, and shows folders that mostly hold pictures
++//! or videos as a large grid: when the user picks the grid, or from the start with the setting for it.
+ 
+ use serde::{Deserialize, Serialize};
+ use std::num::NonZeroU16;
+@@ -110,6 +110,21 @@ pub fn resolve(
+     fallback(views, &key, is_photos, default)
+ }
+ 
++/// Whether the normal size of the grid is the large one: in photo folders, unless the user has all
++/// folders as a grid and does not want photo folders to differ.
++pub fn has_large_grid(is_photos: bool, photo_folders: bool, default: &TabConfig) -> bool {
++    is_photos && (photo_folders || default.view == View::List)
++}
++
++/// Switches between grid and list. A grid that was never zoomed starts large if `large_grid` is set.
++pub fn switch(config: &mut TabConfig, view: View, large_grid: bool, default: &TabConfig) {
++    let is_new_grid = view == View::Grid && config.view != View::Grid;
++    if large_grid && is_new_grid && config.icon_sizes.grid == default.icon_sizes.grid {
++        config.icon_sizes.grid = PHOTO_ZOOM;
++    }
++    config.view = view;
++}
++
+ /// Remembers the view in `chosen` for this folder, or forgets the folder when it would look the same
+ /// without. Returns whether something changed.
+ pub fn remember(
+@@ -307,6 +322,31 @@ mod tests {
+         assert_eq!(resolve(&views, &a, true, default), default);
+     }
+ 
++    #[test]
++    fn picking_the_grid_shows_photos_large_and_is_kept() {
++        let (mut views, default) = (FolderViews::default(), TabConfig::default());
++        let a = folder("/a");
++        let pick = |views: &mut FolderViews, view, is_photos| {
++            let mut config = resolve(views, &a, false, default);
++            let large = has_large_grid(is_photos, false, &default);
++            switch(&mut config, view, large, &default);
++            remember(views, &a, false, default, &config);
++            let now = resolve(views, &a, false, default);
++            (now.view, now.icon_sizes.grid.get())
++        };
++        assert_eq!(default.view, View::List);
++        assert_eq!(pick(&mut views, View::Grid, true), (View::Grid, 400));
++        // A size the user set is kept, also after a look at the list
++        remember(&mut views, &a, false, default, &zoomed(View::Grid, 250));
++        assert_eq!(pick(&mut views, View::Grid, true), (View::Grid, 250));
++        assert_eq!(pick(&mut views, View::List, true), (View::List, 250));
++        assert_eq!(pick(&mut views, View::Grid, true), (View::Grid, 250));
++        // Other folders get the normal grid
++        forget(&mut views, &a);
++        assert_eq!(pick(&mut views, View::Grid, false), (View::Grid, 100));
++        assert!(!has_large_grid(true, false, &zoomed(View::Grid, 100)));
++    }
++
+     #[test]
+     fn subfolders_use_the_nearest_view_that_is_passed_on() {
+         let (mut views, default) = (FolderViews::default(), TabConfig::default());
+diff --git a/src/menu.rs b/src/menu.rs
+index 471732b..f44c02a 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -77,6 +77,40 @@ pub fn context_menu(
+             entry.reserve_icon()
+         })
+     };
++    // Grid or list, with a tick on the one in use. The desktop is always a grid.
++    let view_items = || {
++        let view_item = |label: String, view: tab::View, action| {
++            let entry = menu::Entry::new(label, TabAction(action));
++            menu::Item::Entry(if tab.config.view == view {
++                entry.icon(
++                    widget::icon::from_name("object-select-symbolic")
++                        .size(14)
++                        .handle(),
++                )
++            } else {
++                entry.reserve_icon()
++            })
++        };
++        if matches!(tab.mode, tab::Mode::Desktop) {
++            Vec::new()
++        } else {
++            vec![
++                view_item(fl!("grid-view"), tab::View::Grid, Action::TabViewGrid),
++                view_item(fl!("list-view"), tab::View::List, Action::TabViewList),
++                menu::Item::Divider,
++            ]
++        }
++    };
++
++    // A long list has no empty space to click on, so the menu of a file offers the other view too
++    let other_view_item = || {
++        let (label, action) = match tab.config.view {
++            tab::View::Grid => (fl!("list-view"), Action::TabViewList),
++            tab::View::List => (fl!("grid-view"), Action::TabViewGrid),
++        };
++        (!matches!(tab.mode, tab::Mode::Desktop) && !tab.gallery)
++            .then(|| menu_item(label, action))
++    };
+ 
+     let mut selected_dir = 0;
+     let mut selected = 0;
+@@ -239,6 +273,7 @@ pub fn context_menu(
+                 children.push(menu::Item::Divider);
+ 
+                 //TODO: Print?
++                children.extend(other_view_item());
+                 children.push(menu_item(fl!("show-details"), Action::Preview));
+                 if any_trash_item {
+                     children.push(menu::Item::Divider);
+@@ -312,6 +347,7 @@ pub fn context_menu(
+ 
+                 children.push(menu::Item::Divider);
+                 // TODO: Nested menu
++                children.extend(view_items());
+                 children.push(sort_item(fl!("sort-by-name"), HeadingOptions::Name));
+                 children.push(sort_item(fl!("sort-by-modified"), HeadingOptions::Modified));
+                 children.push(sort_item(fl!("sort-by-size"), HeadingOptions::Size));
+@@ -344,6 +380,7 @@ pub fn context_menu(
+                     ));
+                 }
+                 children.push(menu::Item::Divider);
++                children.extend(other_view_item());
+                 children.push(menu_item(fl!("show-details"), Action::Preview));
+             } else {
+                 if dialog_kind.save() {
+@@ -355,6 +392,7 @@ pub fn context_menu(
+                 if !children.is_empty() {
+                     children.push(menu::Item::Divider);
+                 }
++                children.extend(view_items());
+                 children.push(sort_item(fl!("sort-by-name"), HeadingOptions::Name));
+                 children.push(sort_item(fl!("sort-by-modified"), HeadingOptions::Modified));
+                 children.push(sort_item(fl!("sort-by-size"), HeadingOptions::Size));
+@@ -372,6 +410,7 @@ pub fn context_menu(
+                 if !children.is_empty() {
+                     children.push(menu::Item::Divider);
+                 }
++                children.extend(view_items());
+                 children.push(sort_item(fl!("sort-by-name"), HeadingOptions::Name));
+                 children.push(sort_item(fl!("sort-by-modified"), HeadingOptions::Modified));
+                 children.push(sort_item(fl!("sort-by-size"), HeadingOptions::Size));
+@@ -385,6 +424,7 @@ pub fn context_menu(
+                 children.push(menu::Item::Divider);
+             }
+             if selected > 0 {
++                children.extend(other_view_item());
+                 children.push(menu_item(fl!("show-details"), Action::Preview));
+                 children.push(menu::Item::Divider);
+                 children.push(menu_item(
+@@ -395,6 +435,7 @@ pub fn context_menu(
+                 children.push(menu_item(fl!("delete-permanently"), Action::Delete));
+             } else {
+                 // TODO: Nested menu
++                children.extend(view_items());
+                 children.push(sort_item(fl!("sort-by-name"), HeadingOptions::Name));
+                 children.push(sort_item(fl!("sort-by-trashed"), HeadingOptions::TrashedOn));
+                 children.push(sort_item(fl!("sort-by-size"), HeadingOptions::Size));

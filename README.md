@@ -76,8 +76,9 @@ original.
 
 **Fast with many small files.** 1,000 files of 8 KB to a network share take about 4 seconds instead of 29.
 
-**Photo folders.** A folder of pictures opens as a large grid, and every folder remembers its view. Look through
-the pictures in a large preview, mark the best ones with one key, and copy or move them together.
+**Photo folders.** Switch a folder of pictures to a large grid by right click, and it stays that way: every folder
+remembers its view. Look through the pictures in a large preview, mark the best ones with one key, and copy or
+move them together.
 
 **7z, RAR and ISO.** Create 7z archives with a password, test them for errors, and open 7z, RAR and ISO files.
 Needs the `7zip` package.

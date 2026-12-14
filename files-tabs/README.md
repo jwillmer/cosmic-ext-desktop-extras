@@ -11,7 +11,8 @@ were tested on. It also:
 
 - copies and moves [one after the other](#transfer-queue) instead of all at once, continues them
   after a crash or a restart, and can check every copy
-- shows [folders of pictures](#photo-folders) as a large grid, with a preview and a way to pick the best ones
+- remembers the view of every folder, shows [pictures](#photo-folders) as a large grid, and has a preview and a
+  way to pick the best ones
 - opens, tests and creates [7z archives](#archives), and opens RAR and ISO files
 - opens windows faster when many drives or network shares are connected
 - gives folders [their own icon](#folder-icons)
@@ -57,17 +58,20 @@ longer, because every file is read a second time.
 
 ## Photo folders
 
-A folder that holds mostly pictures and videos opens as a large grid with little space between them. Subfolders
-do not count, so an album with a few folders in it is still an album. Photos are shown upright, the way the
-camera was held.
+Right-click and choose **Grid view**. A folder that holds mostly pictures and videos then shows them large, with
+little space between them, and opens like that from now on. Photos are shown upright, the way the camera was held.
+
+To get this in every photo folder without choosing it, turn on **Open photo folders as a large grid** in the
+settings. Subfolders do not count, so an album with a few folders in it is still an album.
 
 **Every folder remembers its view.** Grid or list, the picture size (Ctrl and + or -) and the sorting belong to
-the folder you set them in. The **View** menu has the rest:
+the folder you set them in. Switch between grid and list by right click, with Ctrl+1 and Ctrl+2, or in the
+**View** menu, which has the rest:
 
 | Entry | What it does |
 |---|---|
 | Use this view for subfolders | The folders inside look the same, until you change one of them |
-| Reset the view of this folder | Back to the automatic view |
+| Reset the view of this folder | Back to how it looked before you changed it |
 | Use this view as the default | For all folders you did not set yourself |
 
 ![The preview in COSMIC Files: a large photo, its neighbours in a strip below with the current one highlighted and two marked, and a bar to show, copy or move the 12 marked files](../docs/media/files-photos.svg)
@@ -143,7 +147,7 @@ icons are not affected either way.
 |---|---|---|---|
 | One transfer at a time | **Edit > History...** | on | Off: transfers run at the same time, as in stock COSMIC Files |
 | Check copies (CRC) | **Edit > History...** | off | Compares every copy with its original |
-| Open photo folders as a large grid | **View > Settings...** | on | Off: such folders open like any other |
+| Open photo folders as a large grid | **View > Settings...** | off | Folders of mostly pictures or videos start as a large grid, until you choose another view |
 
 ## Known limits
 
@@ -151,7 +155,7 @@ icons are not affected either way.
 - Folder icons from `.directory` show in the file manager windows and their sidebar, not in the
   desktop icons (those are COSMIC's own). Folders on network shares (smb, sftp, nfs) keep the
   plain icon. After you add or edit a `.directory` file, reload the folder that lists it (F5).
-- Folders on network shares that Files opens itself (smb, sftp) have no small pictures, so they do not open as a
+- Folders on network shares that Files opens itself (smb, sftp) have no small pictures, so they do not count as a
   photo folder. Shares mounted by the system do.
 - The preview shows pictures and texts, not videos.
 - Only copies and moves can continue after a restart, not packing and unpacking. A transfer you cancel

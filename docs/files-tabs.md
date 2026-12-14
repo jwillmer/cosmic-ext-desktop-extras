@@ -127,13 +127,15 @@ others: one run. For files this small the check costs little, because most of th
 ## Photo folders
 
 `src/folder_view.rs` decides how a folder is shown: its own view, else the view of the nearest folder above that
-passes it on, else the photo view, else the default.
+passes it on, else the photo view if the setting `photo_folders` is on, else the default.
 
 - Views are saved in the state of Files (cosmic-config, `folder_views`), never in the folder. Only differences to
   the default are kept, for the last 999 folders. The sorting was already saved per folder by COSMIC Files.
 - Each window is a process and the state is written as a whole, so the list is read again right before a change.
 - A photo folder has at least 3 pictures or videos, and they are more than half of its visible files. That is
   decided when the folder is opened, not while files come and go.
+- Picking the grid in a photo folder starts at 256 px instead of 64 px, unless the folder has a size of its own.
+- The right-click menu of a file offers the other view too: a long list has no empty space to click on.
 - From 192 px on, the grid is compact: pictures grow to fill the row, and a zoom step goes on until the number
   of columns changes. The largest size is 512 px.
 
