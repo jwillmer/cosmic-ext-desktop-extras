@@ -21,7 +21,7 @@ Formerly `cosmic-desktop-extras`; old links redirect.
   files and inside COSMIC's own editor. Every tab comes back after a restart, unsaved drafts
   included.
 - **Files:** copies and moves wait in a queue, continue after a restart and are faster with many small
-  files. 7z archives work too.
+  files. Folders of pictures open as a large grid with a preview, and 7z archives work too.
 - **Helpers:** windows stay on their workspaces across logins, Super+D shows the desktop, and tray
   icons keep their colours.
 
@@ -75,6 +75,9 @@ whether to continue. Files that are complete are not copied again. If you like, 
 original.
 
 **Fast with many small files.** 1,000 files of 8 KB to a network share take about 4 seconds instead of 29.
+
+**Photo folders.** A folder of pictures opens as a large grid, and every folder remembers its view. Look through
+the pictures in a large preview, mark the best ones with one key, and copy or move them together.
 
 **7z, RAR and ISO.** Create 7z archives with a password, test them for errors, and open 7z, RAR and ISO files.
 Needs the `7zip` package.
@@ -277,7 +280,7 @@ known limits.
 |---|---|
 | [taskbar/README.md](taskbar/README.md) | Taskbar features and settings |
 | [terminal-tabs/README.md](terminal-tabs/README.md) | Terminal tab counts, copy on select |
-| [files-tabs/README.md](files-tabs/README.md) | Files tab counts, transfer queue, 7z archives and folder icons |
+| [files-tabs/README.md](files-tabs/README.md) | Files tab counts, transfer queue, photo folders, 7z archives and folder icons |
 | [tray-colors/README.md](tray-colors/README.md) | Tray colors |
 | [text-editor/README.md](text-editor/README.md) | Text Editor |
 | [ws-keeper/README.md](ws-keeper/README.md) | Workspace Keeper |

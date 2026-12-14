@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 16:55:21 +0100
-Subject: [PATCH 04/15] Continue interrupted transfers, check copies and manage
+Subject: [PATCH 04/20] Continue interrupted transfers, check copies and manage
  the queue
 
 Copies and moves keep a journal and continue after a crash or reboot with the files that are
@@ -9,25 +9,25 @@ missing. An option reads every copy back and compares checksums. The edit histor
 and time left, and lets the user reorder, retry and continue transfers. All windows share one queue.
 
 diff --git a/Cargo.toml b/Cargo.toml
-index 29b6672..7fefef5 100644
+index 5e8f5c2..1d1d8af 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -12,6 +12,7 @@ jiff = "0.2"
  jiff-icu = "0.2"
- icu = { version = "2.2.0", features = ["compiled_data"] }
- cctk = { git = "https://github.com/pop-os/cosmic-protocols", package = "cosmic-client-toolkit", rev = "c0cff4d", optional = true }
+ icu = { version = "2.4.0", features = ["compiled_data"] }
+ cctk = { git = "https://github.com/pop-os/cosmic-protocols", package = "cosmic-client-toolkit", optional = true }
 +crc32fast = "1.5"
  cosmic-mime-apps = { git = "https://github.com/pop-os/cosmic-mime-apps.git", optional = true }
- dirs = "6.0.0"
- gio = { version = "0.21", optional = true }
+ dirs = "7.0.0"
+ gio = { version = "0.22", optional = true }
 @@ -29,6 +30,7 @@ paste = "1.0"
  regex = "1"
  rustc-hash = "2.1"
  serde = { version = "1", features = ["serde_derive"] }
 +serde_json = "1"
- shlex = { version = "1.3" }
+ shlex = { version = "2.0" }
  tempfile = "3"
- tikv-jemallocator = { version = "0.6", optional = true }
+ tikv-jemallocator = { version = "0.7", optional = true }
 diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
 index 9c2c48d..3f454c1 100644
 --- a/i18n/de/cosmic_files.ftl
@@ -95,7 +95,7 @@ index 3b34de3..6a48965 100644
  complete = Complete
  compressing = Compressing {$items} {$items ->
 diff --git a/src/app.rs b/src/app.rs
-index 9fd8e46..6ad257b 100644
+index 3c07d99..110195b 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -73,9 +73,10 @@ use crate::mime_app::{self, MimeApp, MimeAppCache, MimeAppMatch};
@@ -588,7 +588,7 @@ index 9fd8e46..6ad257b 100644
  
          for location in flags.locations {
              if let Some(path) = location.path_opt()
-@@ -2954,6 +3207,9 @@ impl Application for App {
+@@ -2944,6 +3197,9 @@ impl Application for App {
                      let military_time = self.config.tab.military_time;
                      self.config = config;
                      self.config.show_details = show_details;
@@ -598,7 +598,7 @@ index 9fd8e46..6ad257b 100644
                      self.config.tab.military_time = military_time;
                      return self.update_config();
                  }
-@@ -3161,10 +3417,17 @@ impl Application for App {
+@@ -3151,10 +3407,17 @@ impl Application for App {
                              tasks.push(self.operation(Operation::EmptyTrash));
                          }
                          DialogPage::FailedOperation(id) => {
@@ -619,7 +619,7 @@ index 9fd8e46..6ad257b 100644
                          }
                          DialogPage::ExtractPassword { id, password } => {
                              let (operation, _, _err) = self.failed_operations.get(&id).unwrap();
-@@ -4186,6 +4449,45 @@ impl Application for App {
+@@ -4176,6 +4439,45 @@ impl Application for App {
                      }
                  }
              }
@@ -665,7 +665,7 @@ index 9fd8e46..6ad257b 100644
              Message::PendingPauseAll(pause) => {
                  for (id, (_, controller)) in &self.pending_operations {
                      if pause {
-@@ -5656,11 +5958,36 @@ impl Application for App {
+@@ -5641,11 +5943,36 @@ impl Application for App {
                      .title("Failed operation")
                      .body(format!("{operation:#?}\n{err}"))
                      .icon(icon::from_name("dialog-error").size(64))
@@ -703,7 +703,7 @@ index 9fd8e46..6ad257b 100644
              DialogPage::FailedOperations(ids) => {
                  let errors: Vec<String> = ids
                      .iter()
-@@ -5675,8 +6002,10 @@ impl Application for App {
+@@ -5660,8 +5987,10 @@ impl Application for App {
                      .title("Failed operations")
                      .body(errors.join("\n\n"))
                      .icon(icon::from_name("dialog-error").size(64))
@@ -715,7 +715,7 @@ index 9fd8e46..6ad257b 100644
                          widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
                      )
              }
-@@ -6351,13 +6680,13 @@ impl Application for App {
+@@ -6336,13 +6665,13 @@ impl Application for App {
          let mut total_progress = 0.0;
          let mut count = 0;
          let mut all_paused = true;
@@ -731,7 +731,7 @@ index 9fd8e46..6ad257b 100644
                      title = op.pending_text(progress, controller.state());
                  }
                  total_progress += progress;
-@@ -6374,7 +6703,11 @@ impl Application for App {
+@@ -6359,7 +6688,11 @@ impl Application for App {
          }
          let finished = count - running;
          total_progress /= count as f32;
@@ -744,7 +744,7 @@ index 9fd8e46..6ad257b 100644
              if finished > 0 {
                  title = fl!(
                      "operations-running-finished",
-@@ -6930,6 +7263,13 @@ impl Application for App {
+@@ -6915,6 +7248,13 @@ impl Application for App {
                  })
          }));
  
@@ -851,10 +851,10 @@ index 053d638..9a6f08b 100644
          self.inner.progress.load(atomic::Ordering::Relaxed)
      }
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index cf5358e..640e888 100644
+index 64e1f75..f688b3a 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
-@@ -6,6 +6,7 @@ use std::fs;
+@@ -7,6 +7,7 @@ use std::fs;
  use std::io::{self, Read, Write};
  use std::path::{Path, PathBuf};
  use std::sync::Arc;
@@ -862,7 +862,7 @@ index cf5358e..640e888 100644
  use tokio::sync::{Mutex as TokioMutex, mpsc};
  use walkdir::WalkDir;
  use zip::AesMode::Aes256;
-@@ -23,9 +24,11 @@ pub mod controller;
+@@ -24,9 +25,11 @@ pub mod controller;
  pub use notifiers::*;
  mod notifiers;
  
@@ -875,7 +875,7 @@ index cf5358e..640e888 100644
  pub use self::reader::OpReader;
  pub mod reader;
  
-@@ -114,6 +117,16 @@ async fn copy_or_move(
+@@ -115,6 +118,16 @@ async fn copy_or_move(
              to.display()
          );
  
@@ -892,7 +892,7 @@ index cf5358e..640e888 100644
          // Handle duplicate file names by renaming paths
          let from_to_pairs_iter = paths
              .into_iter()
-@@ -135,50 +148,66 @@ async fn copy_or_move(
+@@ -136,50 +149,66 @@ async fn copy_or_move(
                  }
              });
  
@@ -991,7 +991,7 @@ index cf5358e..640e888 100644
                  let item_progress = match progress.total_bytes {
                      Some(total_bytes) => {
                          if total_bytes == 0 {
-@@ -576,6 +605,22 @@ impl Operation {
+@@ -579,6 +608,22 @@ impl Operation {
          }
      }
  
@@ -1257,7 +1257,7 @@ index f2ae286..524fde9 100644
      fn moves_wait_only_between_mounts() {
          let mounts = mount_points(
 diff --git a/src/operation/recursive.rs b/src/operation/recursive.rs
-index 9f62747..3fc6fc7 100644
+index 17c9973..8bf1b67 100644
 --- a/src/operation/recursive.rs
 +++ b/src/operation/recursive.rs
 @@ -1,7 +1,9 @@
@@ -1267,7 +1267,7 @@ index 9f62747..3fc6fc7 100644
 +use super::transfer::{self, DoneFile};
  use super::{Controller, OperationSelection, ReplaceResult, copy_unique_path};
 +use crate::fl;
- use crate::operation::{OperationError, sync_to_disk};
+ use crate::operation::{OperationError, SYNC_BATCH, sync_to_disk};
  use anyhow::Context as AnyhowContext;
  use compio::BufResult;
 @@ -40,6 +42,19 @@ fn is_gvfs_fuse_path(path: &std::path::Path) -> bool {
@@ -1386,17 +1386,10 @@ index 9f62747..3fc6fc7 100644
          let total_ops = ops.len();
          for (current_ops, mut op) in ops.into_iter().enumerate() {
              self.controller
-@@ -240,6 +302,19 @@ impl Context {
+@@ -240,6 +302,12 @@ impl Context {
                  .await
                  .map_err(|s| OperationError::from_state(s, &self.controller))?;
  
-+            if op.is_cleanup && !dirty_fds.is_empty() {
-+                // Originals are removed only after the copies are on the disk.
-+                sync_to_disk(std::mem::take(&mut dirty_fds))
-+                    .await
-+                    .map_err(|e| OperationError::from_err(e, &self.controller))?;
-+            }
-+
 +            let is_file = matches!(op.kind, OpKind::Copy | OpKind::Move { .. });
 +            if is_file {
 +                self.reused = false;
@@ -1406,7 +1399,7 @@ index 9f62747..3fc6fc7 100644
              let progress = Progress {
                  current_ops,
                  total_ops,
-@@ -260,6 +335,11 @@ impl Context {
+@@ -263,6 +331,11 @@ impl Context {
                  )
              })?;
              let OpResult { flow, sync_file } = result;
@@ -1418,7 +1411,7 @@ index 9f62747..3fc6fc7 100644
  
              if let Some(file) = sync_file {
                  dirty_fds.push((file, op.to.clone()));
-@@ -374,6 +454,7 @@ pub struct Op {
+@@ -396,6 +469,7 @@ pub struct Op {
      pub kind: OpKind,
      pub from: PathBuf,
      pub to: PathBuf,
@@ -1426,7 +1419,7 @@ index 9f62747..3fc6fc7 100644
      pub skipped: Rc<Skip>,
      pub is_cleanup: bool,
  }
-@@ -390,6 +471,7 @@ impl Op {
+@@ -412,6 +486,7 @@ impl Op {
              from: self.from.clone(),
              //TODO: it is strange to have `to` here
              to: self.to.clone(),
@@ -1434,7 +1427,7 @@ index 9f62747..3fc6fc7 100644
              skipped: self.skipped.clone(),
              is_cleanup: true,
          })
-@@ -404,6 +486,19 @@ impl Op {
+@@ -426,6 +501,19 @@ impl Op {
              return Ok(OpResult::skip());
          }
  
@@ -1454,7 +1447,7 @@ index 9f62747..3fc6fc7 100644
          let result = self.run_inner(ctx, progress).await;
          if result.is_err() {
              self.skipped.cleanup.set(true);
-@@ -412,6 +507,34 @@ impl Op {
+@@ -434,6 +522,34 @@ impl Op {
          result
      }
  
@@ -1489,7 +1482,7 @@ index 9f62747..3fc6fc7 100644
      async fn run_inner(
          &mut self,
          ctx: &mut Context,
-@@ -494,7 +617,11 @@ impl Op {
+@@ -516,7 +632,11 @@ impl Op {
          progress: Progress,
      ) -> Result<OpResult, Box<dyn Error>> {
          crate::operation::actively_writing_add(self.to.clone());
@@ -1502,7 +1495,7 @@ index 9f62747..3fc6fc7 100644
  
          if result.is_err() {
              _ = compio::fs::remove_file(&self.to).await;
-@@ -504,6 +631,111 @@ impl Op {
+@@ -526,6 +646,111 @@ impl Op {
          result
      }
  
@@ -1614,7 +1607,7 @@ index 9f62747..3fc6fc7 100644
      async fn copy(
          &mut self,
          ctx: &mut Context,
-@@ -519,6 +751,10 @@ impl Op {
+@@ -541,6 +766,10 @@ impl Op {
              }
          }
  
@@ -1625,7 +1618,7 @@ index 9f62747..3fc6fc7 100644
          let (from_file_open_result, metadata, to_file_open_result) = cosmic::iced::futures::join!(
              async {
                  compio::fs::OpenOptions::new()
-@@ -577,6 +813,7 @@ impl Op {
+@@ -599,6 +828,7 @@ impl Op {
          let mut buf_in = std::mem::take(&mut ctx.buf);
          // Track where the current read/write position is at.
          let mut pos = 0;
@@ -1633,7 +1626,7 @@ index 9f62747..3fc6fc7 100644
  
          loop {
              let BufResult(result, buf_out) = from_file.read_at(buf_in, pos).await;
-@@ -610,6 +847,10 @@ impl Op {
+@@ -632,6 +862,10 @@ impl Op {
                  }
              };
  
@@ -1644,7 +1637,7 @@ index 9f62747..3fc6fc7 100644
              let BufResult(result, buf_out_slice) =
                  to_file.write_all_at(buf_out.slice(..count), pos).await;
              let buf_out = buf_out_slice.into_inner();
-@@ -659,6 +900,7 @@ impl Op {
+@@ -681,6 +915,7 @@ impl Op {
          }
  
          ctx.buf = buf_in;
@@ -1652,7 +1645,7 @@ index 9f62747..3fc6fc7 100644
  
          if let Some(metadata) = metadata.as_ref() {
              let mut times = fs::FileTimes::new();
-@@ -798,3 +1040,37 @@ impl Op {
+@@ -820,3 +1055,37 @@ impl Op {
          }
      }
  }

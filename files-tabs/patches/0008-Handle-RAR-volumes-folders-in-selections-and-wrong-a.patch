@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:11:55 +0100
-Subject: [PATCH 08/15] Handle RAR volumes, folders in selections and wrong
+Subject: [PATCH 08/20] Handle RAR volumes, folders in selections and wrong
  archive passwords
 
 Later RAR volumes are read with the first one. Items from different folders keep their folders in a
@@ -36,10 +36,10 @@ index f09d5b8..3d5c986 100644
  
  ## Empty Trash Dialog
 diff --git a/src/app.rs b/src/app.rs
-index 9264b82..3c0c1fa 100644
+index 7303f76..a44258d 100644
 --- a/src/app.rs
 +++ b/src/app.rs
-@@ -6057,28 +6057,37 @@ impl Application for App {
+@@ -6042,28 +6042,37 @@ impl Application for App {
                          widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
                      )
              }
@@ -99,10 +99,10 @@ index 9264b82..3c0c1fa 100644
                  mounter_key: _,
                  item: _,
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index a0a0ebf..064a839 100644
+index 919db70..eca228f 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
-@@ -711,17 +711,39 @@ impl Operation {
+@@ -714,17 +714,39 @@ impl Operation {
                  archive_type: ArchiveType::SevenZip(_),
                  ..
              } => err.to_string(),
@@ -144,14 +144,14 @@ index a0a0ebf..064a839 100644
          }
          self
      }
-@@ -1074,6 +1096,7 @@ impl Operation {
+@@ -1077,6 +1099,7 @@ impl Operation {
                  compio::runtime::spawn(async move {
                      let op_sel = compio::runtime::spawn_blocking(move || {
                          let controller = controller_clone;
 +                        let paths = crate::sevenzip::without_later_volumes(&paths);
                          let total_paths = paths.len();
                          let mut op_sel = OperationSelection::default();
-                         let mut dirty_fds = Vec::new();
+                         for (i, path) in paths.iter().enumerate() {
 diff --git a/src/sevenzip.rs b/src/sevenzip.rs
 index d4fb7a6..4b32163 100644
 --- a/src/sevenzip.rs

@@ -1,0 +1,723 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Mon, 14 Dec 2026 12:47:06 +0100
+Subject: [PATCH 18/20] Mark files while browsing, and show, copy or move the
+ marked ones
+
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index 1f57c77..fa57266 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -387,6 +387,7 @@ restored =
+        *[other] Elemente wurden
+     } aus dem { trash } wiederhergestellt
+ unknown-folder = unbekannter Ordner
++several-folders = mehreren Ordnern
+ 
+ ## Öffnen mit
+ 
+@@ -542,3 +543,11 @@ error = Fehler
+ sidebar-label = Bezeichnung der Seitenleiste
+ search-application = Nach App-Name suchen
+ change-sidebar-label = Bezeichnung der Seitenleiste ändern
++
++# Marks
++marked = Markiert
++toggle-mark = Markieren oder Markierung aufheben
++marked-count = {$count} markiert
++marked-elsewhere = {$count} in anderen Ordnern
++show-only-marked = Nur markierte anzeigen
++clear-marks = Markierungen löschen
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 40500ab..4cd9e05 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -378,6 +378,7 @@ restored = Restored {$items} {$items ->
+         *[other] items
+     } from {trash}
+ unknown-folder = unknown folder
++several-folders = several folders
+ 
+ ## Open with
+ menu-open-with = Open with...
+@@ -489,3 +490,11 @@ sort-newest-first = Newest first
+ sort-oldest-first = Oldest first
+ sort-smallest-to-largest = Smallest to largest
+ sort-largest-to-smallest = Largest to smallest
++
++# Marks
++marked = Marked
++toggle-mark = Mark or unmark
++marked-count = {$count} marked
++marked-elsewhere = {$count} in other folders
++show-only-marked = Show only marked
++clear-marks = Clear marks
+diff --git a/src/app.rs b/src/app.rs
+index d798cb2..61ca81e 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -138,6 +138,7 @@ pub enum Action {
+     Copy,
+     CopyPath,
+     CopyTo,
++    ToggleMark,
+     Cut,
+     CosmicSettingsDesktop,
+     CosmicSettingsDisplays,
+@@ -215,6 +216,7 @@ impl Action {
+             Self::Copy => Message::Copy(entity_opt),
+             Self::CopyPath => Message::CopyPath(entity_opt),
+             Self::CopyTo => Message::CopyTo(entity_opt),
++            Self::ToggleMark => Message::TabMessage(entity_opt, tab::Message::MarkToggle),
+             Self::Cut => Message::Cut(entity_opt),
+             Self::CosmicSettingsDesktop => Message::CosmicSettings("desktop"),
+             Self::CosmicSettingsDisplays => Message::CosmicSettings("displays"),
+@@ -1551,6 +1553,19 @@ impl App {
+                     }
+                 }
+ 
++                // Marked files that were moved or deleted are not there any more
++                let gone = match &op {
++                    Operation::Move { paths, .. } | Operation::Delete { paths } => paths.as_slice(),
++                    Operation::PermanentlyDelete { paths } => paths,
++                    _ => &[],
++                };
++                let entities: Vec<_> = self.tab_model.iter().collect();
++                for entity in entities {
++                    if let Some(tab) = self.tab_model.data_mut::<Tab>(entity) {
++                        tab.marks_moved(gone, &op_sel.ignored);
++                    }
++                }
++
+                 // If a favorite for a path has been renamed or moved, update it.
+                 if let Operation::Rename { ref from, ref to } = op {
+                     if self.update_favorites([(from, to)].as_slice()) {
+@@ -3884,6 +3899,14 @@ impl Application for App {
+                         }
+                     }
+ 
++                    // In the preview M marks the picture
++                    if modifiers.is_empty()
++                        && matches!(&key, Key::Character(c) if c.eq_ignore_ascii_case("m"))
++                        && self.tab_model.data::<Tab>(entity).is_some_and(|tab| tab.gallery)
++                    {
++                        return self.update(Action::ToggleMark.message(Some(entity)));
++                    }
++
+                     // Uncaptured keys with only shift modifiers go to the search or location box
+                     if matches!(self.mode, Mode::App)
+                         && !modifiers.logo()
+@@ -5180,6 +5203,8 @@ impl Application for App {
+                                 cosmic::action::app(Message::TabMessage(Some(entity), x))
+                             }));
+                         }
++                        tab::Command::CopyTo(paths) => commands.push(self.copy_to(&paths)),
++                        tab::Command::MoveTo(paths) => commands.push(self.move_to(&paths)),
+                         tab::Command::OpenFile(paths) => commands.push(self.open_file(&paths)),
+                         tab::Command::OpenInNewTab(path) => {
+                             commands.push(self.open_tab(Location::Path(path), false, None));
+diff --git a/src/key_bind.rs b/src/key_bind.rs
+index d3ddd59..696e44c 100644
+--- a/src/key_bind.rs
++++ b/src/key_bind.rs
+@@ -58,6 +58,7 @@ pub fn key_binds(mode: &tab::Mode) -> HashMap<KeyBind, Action> {
+     // App-only keys
+     if matches!(mode, tab::Mode::App) {
+         bind!([Ctrl], Key::Character("d".into()), AddToSidebar);
++        bind!([], Key::Named(Named::Insert), ToggleMark);
+         bind!([Ctrl], Key::Named(Named::Enter), OpenInNewTab);
+         bind!([Ctrl], Key::Character(",".into()), Settings);
+         bind!([Ctrl], Key::Character("w".into()), TabClose);
+diff --git a/src/menu.rs b/src/menu.rs
+index 56a84cd..471732b 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -222,6 +222,9 @@ pub fn context_menu(
+                     children.push(menu_item(fl!("move-to"), Action::MoveTo));
+                 }
+                 children.push(menu_item(fl!("copy-to"), Action::CopyTo));
++                if matches!(tab.mode, tab::Mode::App) {
++                    children.push(menu_item(fl!("toggle-mark"), Action::ToggleMark));
++                }
+ 
+                 children.push(menu::Item::Divider);
+                 selected_types.retain(|t| !crate::archive::is_supported(t));
+@@ -657,6 +660,7 @@ pub fn menu_bar<'a>(
+                         menu_button_optional(fl!("copy"), Action::Copy, selected > 0),
+                         menu_button_optional(fl!("move-to"), Action::MoveTo, selected > 0),
+                         menu_button_optional(fl!("copy-to"), Action::CopyTo, selected > 0),
++                        menu_button_optional(fl!("toggle-mark"), Action::ToggleMark, selected > 0),
+                         menu_button_optional(fl!("paste"), Action::Paste, can_paste),
+                         menu::Item::Button(fl!("select-all"), None, Action::SelectAll),
+                         menu::Item::Divider,
+diff --git a/src/operation/mod.rs b/src/operation/mod.rs
+index 39a715d..d048007 100644
+--- a/src/operation/mod.rs
++++ b/src/operation/mod.rs
+@@ -391,7 +391,16 @@ fn parent_name(path: &Path) -> String {
+ fn paths_parent_name(paths: &[PathBuf]) -> String {
+     words::common_parent(paths)
+         .filter(|parent| parent.file_name().is_some())
+-        .map_or_else(|| fl!("unknown-folder"), words::shown_name)
++        .map_or_else(
++            || {
++                if paths.len() > 1 {
++                    fl!("several-folders")
++                } else {
++                    fl!("unknown-folder")
++                }
++            },
++            words::shown_name,
++        )
+ }
+ 
+ #[derive(Clone, Debug, Default)]
+diff --git a/src/tab.rs b/src/tab.rs
+index 779248c..9addd05 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -1,5 +1,6 @@
+ #[cfg(feature = "desktop")]
+ mod gallery;
++mod marks;
+ 
+ use cosmic::desktop::fde::{DesktopEntry, get_languages_from_env};
+ use cosmic::iced::advanced::graphics;
+@@ -346,6 +347,8 @@ pub enum Command {
+     #[cfg(feature = "desktop")]
+     ExecEntryAction(cosmic::desktop::DesktopEntryData, usize),
+     Iced(TaskWrapper),
++    CopyTo(Vec<PathBuf>),
++    MoveTo(Vec<PathBuf>),
+     OpenFile(Vec<PathBuf>),
+     OpenInNewTab(PathBuf),
+     OpenInNewWindow(PathBuf),
+@@ -438,6 +441,11 @@ pub enum Message {
+     CopyChecksum(String),
+     ImageNotDecoded(PathBuf, u64),
+     GallerySelect(usize),
++    MarkToggle,
++    MarksOnly(bool),
++    MarksClear,
++    MarksCopyTo,
++    MarksMoveTo,
+     ImageDecoded(PathBuf, u32, u32, Vec<u8>, Option<(u32, u32)>, u64), // path, width, height, pixels, display_size, generation
+ }
+ 
+@@ -555,6 +563,7 @@ pub struct Tab {
+     pub sort_name: HeadingOptions,
+     pub sort_direction: bool,
+     pub gallery: bool,
++    marks: marks::Marks,
+     pub(crate) parent_item_opt: Option<Box<Item>>,
+     pub(crate) items_opt: Option<Vec<Item>>,
+     pub dnd_hovered: Option<(Location, Instant)>,
+@@ -663,6 +672,7 @@ impl Tab {
+             sort_name,
+             sort_direction,
+             gallery: false,
++            marks: marks::Marks::default(),
+             parent_item_opt: None,
+             items_opt: None,
+             scrollable_id,
+@@ -710,6 +720,7 @@ impl Tab {
+         }
+         let preview = self.gallery.then(|| self.preview_order());
+         self.items_opt = Some(items);
++        self.drop_gone_marks();
+         if let Some(locations) = preview {
+             self.follow_preview(&locations);
+         }
+@@ -739,19 +750,19 @@ impl Tab {
+ 
+     /// Keeps the preview on its picture after the files were read again.
+     fn follow_preview(&mut self, locations: &[Location]) {
+-        let items = self.items_opt.as_deref_mut().unwrap_or_default();
+         let found = locations.iter().find_map(|location| {
+-            items
++            self.items_opt
+                 .iter()
+-                .position(|item| item.location_opt.as_ref() == Some(location))
++                .flatten()
++                .position(|item| item.location_opt.as_ref() == Some(location) && self.is_shown(item))
+         });
+         self.select_focus = found;
+         self.select_range = found.map(|index| (index, index));
+         self.gallery = found.is_some();
+         if let Some(index) = found
+-            && !items[index].state.selected
++            && let Some(item) = self.items_opt.as_mut().and_then(|items| items.get_mut(index))
+         {
+-            items[index].state.selected = true;
++            item.state.selected = true;
+         }
+     }
+ 
+@@ -794,15 +805,11 @@ impl Tab {
+     }
+ 
+     pub fn select_all(&mut self) {
+-        if let Some(ref mut items) = self.items_opt {
+-            for item in items.iter_mut() {
+-                if !self.config.show_hidden && item.hidden {
+-                    item.state.selected = false;
+-                    continue;
+-                }
+-                item.state.selected = true;
+-            }
++        let mut items = self.items_opt.take();
++        for item in items.iter_mut().flatten() {
++            item.state.selected = self.is_shown(item);
+         }
++        self.items_opt = items;
+     }
+ 
+     pub fn select_none(&mut self) -> bool {
+@@ -1245,6 +1252,7 @@ impl Tab {
+         self.items_opt = None;
+         self.is_photos = false;
+         self.gallery = false;
++        self.marks.leave_folder();
+         self.large_image_manager.keep(Vec::new());
+         //TODO: remember scroll by location?
+         self.scroll_opt = None;
+@@ -2491,6 +2499,11 @@ impl Tab {
+                     }
+                 }
+             }
++            Message::MarkToggle => self.toggle_marks(),
++            Message::MarksOnly(only) => self.show_only_marked(only),
++            Message::MarksClear => self.clear_marks(),
++            Message::MarksCopyTo => commands.extend(self.marks_command(Command::CopyTo)),
++            Message::MarksMoveTo => commands.extend(self.marks_command(Command::MoveTo)),
+             Message::ImageNotDecoded(path, generation) => {
+                 self.large_image_manager.decode_failed(&path, generation);
+             }
+@@ -3309,7 +3322,6 @@ impl Tab {
+         } = theme::spacing();
+ 
+         let TabConfig {
+-            show_hidden,
+             mut icon_sizes,
+             ..
+         } = self.config;
+@@ -3400,7 +3412,7 @@ impl Tab {
+             let mut hidden = 0;
+             let mut grid_elements = Vec::new();
+             for &(i, item) in &items {
+-                if !show_hidden && item.hidden {
++                if !self.is_shown(item) {
+                     item.state.pos_opt.set(None);
+                     item.state.rect_opt.set(None);
+                     hidden += 1;
+@@ -3425,7 +3437,7 @@ impl Tab {
+                 if item_rect.intersects(&visible_rect) {
+                     //TODO: one focus group per grid item (needs custom widget)
+                     let buttons: Vec<Element<Message>> = vec![
+-                        widget::button::custom(
++                        self.with_mark(item, widget::button::custom(
+                             widget::icon::icon(item.icon_handle_grid.clone())
+                                 .content_fit(ContentFit::Contain)
+                                 .size(icon_size),
+@@ -3438,8 +3450,7 @@ impl Tab {
+                             false,
+                             false,
+                             false,
+-                        ))
+-                        .into(),
++                        ))),
+                         widget::tooltip(
+                             widget::button::custom(
+                                 Item::grid_display_name(&item.display_name).ellipsize(
+@@ -3665,7 +3676,6 @@ impl Tab {
+         } = theme::spacing();
+ 
+         let TabConfig {
+-            show_hidden,
+             icon_sizes,
+             ..
+         } = self.config;
+@@ -3711,7 +3721,7 @@ impl Tab {
+             let mut count = 0;
+             let mut hidden = 0;
+             for (i, item) in items {
+-                if item.hidden && !show_hidden {
++                if !self.is_shown(item) {
+                     item.state.pos_opt.set(None);
+                     item.state.rect_opt.set(None);
+                     hidden += 1;
+@@ -3813,10 +3823,12 @@ impl Tab {
+ 
+                     let row = if condensed {
+                         widget::row::with_children([
+-                            widget::icon::icon(item.icon_handle_list_condensed.clone())
+-                                .content_fit(ContentFit::Contain)
+-                                .size(icon_size)
+-                                .into(),
++                            self.with_mark(
++                                item,
++                                widget::icon::icon(item.icon_handle_list_condensed.clone())
++                                    .content_fit(ContentFit::Contain)
++                                    .size(icon_size),
++                            ),
+                             widget::column::with_children([
+                                 Item::list_display_name(item.display_name.clone()).into(),
+                                 //TODO: translate?
+@@ -3830,10 +3842,12 @@ impl Tab {
+                         .spacing(space_xxs)
+                     } else if is_search {
+                         widget::row::with_children([
+-                            widget::icon::icon(item.icon_handle_list_condensed.clone())
+-                                .content_fit(ContentFit::Contain)
+-                                .size(icon_size)
+-                                .into(),
++                            self.with_mark(
++                                item,
++                                widget::icon::icon(item.icon_handle_list_condensed.clone())
++                                    .content_fit(ContentFit::Contain)
++                                    .size(icon_size),
++                            ),
+                             widget::column::with_children([
+                                 Item::list_display_name(item.display_name.clone())
+                                     .ellipsize(text::Ellipsize::Middle(
+@@ -3863,10 +3877,12 @@ impl Tab {
+                         .spacing(space_xxs)
+                     } else {
+                         widget::row::with_children([
+-                            widget::icon::icon(item.icon_handle_list.clone())
+-                                .content_fit(ContentFit::Contain)
+-                                .size(icon_size)
+-                                .into(),
++                            self.with_mark(
++                                item,
++                                widget::icon::icon(item.icon_handle_list.clone())
++                                    .content_fit(ContentFit::Contain)
++                                    .size(icon_size),
++                            ),
+                             Item::list_display_name(item.display_name.clone())
+                                 .width(Length::Fill)
+                                 .into(),
+@@ -4173,11 +4189,12 @@ impl Tab {
+             context_menu = context_menu.window_id(window_id);
+         }
+ 
+-        let mut tab_column = widget::column::with_capacity(3);
++        let mut tab_column = widget::column::with_capacity(4);
+         if let Some(location_view) = location_view_opt {
+             tab_column = tab_column.push(location_view);
+         }
+         tab_column = tab_column.push(self.with_gallery(context_menu.into()));
++        tab_column = tab_column.push_maybe(self.marks_bar());
+         match &self.location {
+             Location::Trash | Location::Search(SearchLocation::Trash, ..) => {
+                 if let Some(items) = self.items_opt()
+diff --git a/src/tab/gallery.rs b/src/tab/gallery.rs
+index 536f251..b815066 100644
+--- a/src/tab/gallery.rs
++++ b/src/tab/gallery.rs
+@@ -63,7 +63,7 @@ impl Tab {
+             .select_focus
+             .and_then(|index| self.items_opt.as_ref()?.get(index));
+ 
+-        let mut header = widget::row::with_capacity(3)
++        let mut header = widget::row::with_capacity(4)
+             .align_y(Alignment::Center)
+             .spacing(space_s);
+         header = header.push(
+@@ -74,6 +74,7 @@ impl Tab {
+                 ))
+                 .width(Length::Fill),
+         );
++        header = header.push_maybe(item.and_then(|item| self.mark_button(item)));
+         if let Some(current) = current {
+             header = header.push(widget::text::body(format!("{} / {total}", current + 1)));
+         }
+@@ -122,7 +123,7 @@ impl Tab {
+                     .into(),
+             };
+             let is_current = Some(index) == self.select_focus;
+-            widget::button::custom(thumbnail)
++            widget::button::custom(self.with_mark(item, thumbnail))
+                 .padding(STRIP_PADDING)
+                 .class(button_style(
+                     is_current, false, false, is_current, false, false,
+diff --git a/src/tab/marks.rs b/src/tab/marks.rs
+new file mode 100644
+index 0000000..b60f02c
+--- /dev/null
++++ b/src/tab/marks.rs
+@@ -0,0 +1,273 @@
++//! Picking files: marks stay while the user browses on, until they are used or cleared.
++
++use std::collections::BTreeSet;
++use std::path::{Path, PathBuf};
++
++use cosmic::iced::widget::stack;
++use cosmic::iced::{Alignment, Length};
++use cosmic::{Element, cosmic_theme, theme, widget};
++
++use super::{Command, Location, Message, Mode, Tab};
++use crate::fl;
++use crate::item::Item;
++
++/// Size of the sign on a marked file.
++const BADGE_SIZE: u16 = 16;
++
++/// The marked files of a tab. They can be in several folders.
++#[derive(Clone, Debug, Default)]
++pub struct Marks {
++    paths: BTreeSet<PathBuf>,
++    /// Hide the files that are not marked
++    only: bool,
++}
++
++impl Marks {
++    /// Marks all of `paths`, or unmarks them when they all are marked.
++    fn toggle(&mut self, paths: Vec<PathBuf>) {
++        if paths.iter().all(|path| self.paths.contains(path)) {
++            self.paths.retain(|path| !paths.contains(path));
++        } else {
++            self.paths.extend(paths);
++        }
++    }
++
++    fn moved(&mut self, moved: &[PathBuf], skipped: &[PathBuf]) {
++        self.paths.retain(|path| {
++            skipped.contains(path) || !moved.iter().any(|moved| path.starts_with(moved))
++        });
++    }
++
++    /// Another folder has to show everything, or the user could not browse on.
++    pub(super) fn leave_folder(&mut self) {
++        self.only = false;
++    }
++
++    fn contains(&self, path: &Path) -> bool {
++        self.paths.contains(path)
++    }
++}
++
++impl Tab {
++    /// Whether the view shows this item at all.
++    pub(super) fn is_shown(&self, item: &Item) -> bool {
++        (self.config.show_hidden || !item.hidden) && (!self.marks.only || self.is_marked(item))
++    }
++
++    fn is_marked(&self, item: &Item) -> bool {
++        item.path_opt()
++            .is_some_and(|path| self.marks.contains(path))
++    }
++
++    pub(super) fn marks_here(&self) -> usize {
++        self.items_opt
++            .iter()
++            .flatten()
++            .filter(|item| self.is_marked(item))
++            .count()
++    }
++
++    pub(super) fn can_mark(&self) -> bool {
++        matches!(self.mode, Mode::App)
++            && !matches!(
++                self.location,
++                Location::Trash | Location::Search(super::SearchLocation::Trash, ..)
++            )
++    }
++
++    /// Marks or unmarks the selected files.
++    pub(super) fn toggle_marks(&mut self) {
++        let paths: Vec<_> = self
++            .items_opt
++            .iter()
++            .flatten()
++            .filter(|item| item.state.selected)
++            .filter_map(|item| item.path_opt().cloned())
++            .collect();
++        if !self.can_mark() || paths.is_empty() {
++            return;
++        }
++        self.change_marks(|marks| marks.toggle(paths));
++    }
++
++    pub(super) fn show_only_marked(&mut self, only: bool) {
++        self.change_marks(|marks| marks.only = only);
++    }
++
++    pub(super) fn clear_marks(&mut self) {
++        self.change_marks(|marks| marks.paths.clear());
++    }
++
++    /// Changes the marks. Files that disappear from the view by it lose their selection, and the preview
++    /// goes on to the next one.
++    fn change_marks(&mut self, change: impl FnOnce(&mut Marks)) {
++        let preview = self.gallery.then(|| self.preview_order());
++        change(&mut self.marks);
++        if self.marks.only && self.marks_here() == 0 {
++            self.marks.only = false;
++        }
++        let mut items = self.items_opt.take();
++        for item in items.iter_mut().flatten() {
++            item.state.selected &= self.is_shown(item);
++        }
++        self.items_opt = items;
++        if let Some(locations) = preview {
++            self.follow_preview(&locations);
++        }
++    }
++
++    /// Forgets marks of files that were in this folder and are gone.
++    pub(super) fn drop_gone_marks(&mut self) {
++        let Location::Path(folder) = &self.location else {
++            return;
++        };
++        let here: BTreeSet<_> = self
++            .items_opt
++            .iter()
++            .flatten()
++            .filter_map(Item::path_opt)
++            .collect();
++        self.marks
++            .paths
++            .retain(|path| path.parent() != Some(folder) || here.contains(path));
++        if self.marks_here() == 0 {
++            self.marks.only = false;
++        }
++    }
++
++    /// Forgets the marks of files that an operation moved away, except for those it skipped.
++    pub fn marks_moved(&mut self, moved: &[PathBuf], skipped: &[PathBuf]) {
++        if !moved.is_empty() && !self.marks.paths.is_empty() {
++            self.change_marks(|marks| marks.moved(moved, skipped));
++        }
++    }
++
++    pub(super) fn marked_paths(&self) -> Vec<PathBuf> {
++        self.marks.paths.iter().cloned().collect()
++    }
++
++    /// Puts the sign of a marked file on its picture.
++    pub(super) fn with_mark<'a>(
++        &self,
++        item: &Item,
++        picture: impl Into<Element<'a, Message>>,
++    ) -> Element<'a, Message> {
++        if !self.is_marked(item) {
++            return picture.into();
++        }
++        let badge = widget::container(
++            widget::icon::from_name("object-select-symbolic")
++                .size(BADGE_SIZE - 4)
++                .icon(),
++        )
++        .center(Length::Fixed(BADGE_SIZE.into()))
++        .style(|theme| {
++            let accent = &theme.cosmic().accent;
++            widget::container::Style {
++                icon_color: Some(accent.on.into()),
++                background: Some(cosmic::iced::Color::from(accent.base).into()),
++                border: cosmic::iced::Border {
++                    radius: (f32::from(BADGE_SIZE) / 2.0).into(),
++                    ..Default::default()
++                },
++                ..Default::default()
++            }
++        });
++        stack![picture.into(), badge].into()
++    }
++
++    /// The switch in the preview.
++    pub(super) fn mark_button(&self, item: &Item) -> Option<Element<'_, Message>> {
++        self.can_mark().then(|| {
++            widget::checkbox(self.is_marked(item))
++                .label(fl!("marked"))
++                .on_toggle(|_| Message::MarkToggle)
++                .into()
++        })
++    }
++
++    /// The bar with what can be done with the marked files.
++    pub(super) fn marks_bar(&self) -> Option<Element<'_, Message>> {
++        if self.marks.paths.is_empty() || !matches!(self.mode, Mode::App) {
++            return None;
++        }
++        let cosmic_theme::Spacing {
++            space_xxs,
++            space_xs,
++            ..
++        } = theme::spacing();
++        let (total, here) = (self.marks.paths.len(), self.marks_here());
++        let mut text = fl!("marked-count", count = total);
++        if here < total {
++            text = format!(
++                "{text}, {}",
++                fl!("marked-elsewhere", count = (total - here))
++            );
++        }
++        let buttons = [
++            widget::checkbox(self.marks.only)
++                .label(fl!("show-only-marked"))
++                .on_toggle_maybe((here > 0).then_some(Message::MarksOnly))
++                .into(),
++            widget::button::standard(fl!("copy-to"))
++                .on_press(Message::MarksCopyTo)
++                .into(),
++            widget::button::standard(fl!("move-to"))
++                .on_press(Message::MarksMoveTo)
++                .into(),
++            widget::button::text(fl!("clear-marks"))
++                .on_press(Message::MarksClear)
++                .into(),
++        ];
++        let row = widget::row::with_children([widget::text::body(text).into()])
++            .extend(buttons)
++            .align_y(Alignment::Center)
++            .spacing(space_xs)
++            .wrap();
++        Some(
++            widget::layer_container(row)
++                .padding([space_xxs, space_xs])
++                .layer(cosmic_theme::Layer::Primary)
++                .width(Length::Fill)
++                .into(),
++        )
++    }
++
++    pub(super) fn marks_command(&self, to: fn(Vec<PathBuf>) -> Command) -> Option<Command> {
++        let paths = self.marked_paths();
++        (!paths.is_empty()).then(|| to(paths))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn paths(names: &[&str]) -> Vec<PathBuf> {
++        names.iter().map(PathBuf::from).collect()
++    }
++
++    #[test]
++    fn toggling_marks_all_first_and_then_none() {
++        let mut marks = Marks::default();
++        marks.toggle(paths(&["/a/1"]));
++        marks.toggle(paths(&["/a/1", "/b/2"]));
++        assert!(marks.contains(Path::new("/a/1")) && marks.contains(Path::new("/b/2")));
++        marks.toggle(paths(&["/a/1"]));
++        assert_eq!(
++            marks.paths.into_iter().collect::<Vec<_>>(),
++            paths(&["/b/2"])
++        );
++    }
++
++    #[test]
++    fn moved_files_lose_their_mark_and_skipped_ones_keep_it() {
++        let mut marks = Marks::default();
++        marks.toggle(paths(&["/a/1", "/a/2", "/b/in/3", "/b2/4"]));
++        marks.moved(&paths(&["/a/1", "/a/2", "/b"]), &paths(&["/a/2"]));
++        assert_eq!(
++            marks.paths.into_iter().collect::<Vec<_>>(),
++            paths(&["/a/2", "/b2/4"])
++        );
++    }
++}

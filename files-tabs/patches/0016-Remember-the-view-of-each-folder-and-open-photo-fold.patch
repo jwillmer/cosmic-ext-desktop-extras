@@ -1,0 +1,1067 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Mon, 14 Dec 2026 11:53:15 +0100
+Subject: [PATCH 16/20] Remember the view of each folder and open photo folders
+ as a large grid
+
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index 4a7d33e..156b2c4 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -473,6 +473,11 @@ zoom-out = Herauszoomen
+ view = Ansicht
+ grid-view = Rasteransicht
+ list-view = Listenansicht
++folder-view-subfolders = Diese Ansicht für Unterordner verwenden
++folder-view-reset = Ansicht dieses Ordners zurücksetzen
++folder-view-default = Diese Ansicht als Standard verwenden
++photo-folders = Fotoordner als großes Raster öffnen
++photo-folders-description = Für Ordner, die überwiegend Bilder oder Videos enthalten
+ show-hidden-files = Versteckte Dateien anzeigen
+ list-directories-first = Verzeichnisse zuerst auflisten
+ gallery-preview = Galerie-Vorschau
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index ac43b24..6109e66 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -468,6 +468,11 @@ zoom-out = Zoom out
+ view = View
+ grid-view = Grid view
+ list-view = List view
++folder-view-subfolders = Use this view for subfolders
++folder-view-reset = Reset the view of this folder
++folder-view-default = Use this view as the default
++photo-folders = Open photo folders as a large grid
++photo-folders-description = For folders that mostly hold pictures or videos
+ show-hidden-files = Show hidden files
+ list-directories-first = List directories first
+ gallery-preview = Gallery preview
+diff --git a/src/app.rs b/src/app.rs
+index 3ce9f6b..42bf60a 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -5,7 +5,7 @@ use crate::scan::has_recents;
+ use crate::trash::TrashItem;
+ use cosmic::app::{self, Core, Task};
+ use cosmic::core::Auto;
+-use cosmic::cosmic_config::{self, ConfigSet};
++use cosmic::cosmic_config::{self, ConfigGet, ConfigSet};
+ use cosmic::iced::clipboard::dnd::DndAction;
+ use cosmic::iced::core::SmolStr;
+ use cosmic::iced::core::widget::operation::focusable::unfocus;
+@@ -65,6 +65,7 @@ use crate::config::{
+     TimeConfig, TypeToSearch,
+ };
+ use crate::dialog::{Dialog, DialogKind, DialogMessage, DialogResult, DialogSettings};
++use crate::folder_view::{self, FolderViews};
+ use crate::item::{FsKind, Item, ItemMetadata, folder_icon_symbolic, item_from_path};
+ use crate::key_bind::key_binds;
+ use crate::localize::LANGUAGE_SORTER;
+@@ -80,7 +81,7 @@ use crate::operation::{
+ };
+ use crate::sevenzip::CreateOptions;
+ use crate::spawn_detached::spawn_detached;
+-use crate::tab::{self, HOVER_DURATION, HeadingOptions, SORT_OPTION_FALLBACK, Tab};
++use crate::tab::{self, HOVER_DURATION, HeadingOptions, SORT_OPTION_FALLBACK, Tab, View};
+ use crate::trash::{Trash, TrashExt};
+ use crate::zoom::{zoom_in_view, zoom_out_view, zoom_to_default};
+ use crate::{FxOrderMap, context_action, fl, home_dir, menu, mime_icon, operation_list};
+@@ -196,6 +197,9 @@ pub enum Action {
+     ToggleSort(HeadingOptions),
+     WindowClose,
+     WindowNew,
++    FolderViewDefault,
++    FolderViewReset,
++    FolderViewSubfolders,
+     ZoomDefault,
+     ZoomIn,
+     ZoomOut,
+@@ -278,6 +282,9 @@ impl Action {
+             }
+             Self::WindowClose => Message::WindowClose,
+             Self::WindowNew => Message::WindowNew,
++            Self::FolderViewDefault => Message::FolderViewDefault(entity_opt),
++            Self::FolderViewReset => Message::FolderViewReset(entity_opt),
++            Self::FolderViewSubfolders => Message::FolderViewSubfolders(entity_opt),
+             Self::ZoomDefault => Message::ZoomDefault(entity_opt),
+             Self::ZoomIn => Message::ZoomIn(entity_opt),
+             Self::ZoomOut => Message::ZoomOut(entity_opt),
+@@ -446,6 +453,7 @@ pub enum Message {
+     SearchActivate,
+     SearchClear,
+     SearchInput(String),
++    SetPhotoFolders(bool),
+     SetShowDetails(bool),
+     SetShowRecents(bool),
+     SetTypeToSearch(TypeToSearch),
+@@ -478,6 +486,9 @@ pub enum Message {
+     WindowCloseRequested(window::Id),
+     WindowMaximize(window::Id, bool),
+     WindowNew,
++    FolderViewDefault(Option<Entity>),
++    FolderViewReset(Option<Entity>),
++    FolderViewSubfolders(Option<Entity>),
+     ZoomDefault(Option<Entity>),
+     ZoomIn(Option<Entity>),
+     ZoomOut(Option<Entity>),
+@@ -1202,6 +1213,7 @@ impl App {
+         scrollable_id: widget::Id,
+         window_id: Option<window::Id>,
+     ) -> (Entity, Task<Message>) {
++        self.load_folder_views();
+         let mut tab = Tab::new(
+             location.clone(),
+             self.config.tab,
+@@ -1217,6 +1229,9 @@ impl App {
+                 tab::Mode::Desktop
+             }
+         };
++        if matches!(self.mode, Mode::App) {
++            tab.config = self.tab_config(&tab);
++        }
+ 
+         let entity = self
+             .tab_model
+@@ -1687,7 +1702,10 @@ impl App {
+         selection_paths: Option<Vec<PathBuf>>,
+     ) -> Task<Message> {
+         log::info!("rescan_tab {entity:?} {location:?} {selection_paths:?}");
+-        let icon_sizes = self.config.tab.icon_sizes;
++        let icon_sizes = self
++            .tab_model
++            .data::<Tab>(entity)
++            .map_or(self.config.tab.icon_sizes, |tab| tab.config.icon_sizes);
+         let mounter_items = self.mounter_items.clone();
+ 
+         Task::future(async move {
+@@ -1861,6 +1879,91 @@ impl App {
+         }
+     }
+ 
++    /// The settings for a tab: the general ones with the view of its folder.
++    fn tab_config(&self, tab: &Tab) -> TabConfig {
++        if matches!(tab.mode, tab::Mode::Desktop) {
++            return self.config.tab;
++        }
++        folder_view::resolve(
++            &self.state.folder_views,
++            &tab.location,
++            tab.is_photos && self.config.photo_folders,
++            self.config.tab,
++        )
++    }
++
++    /// Other windows change the folder views too. Only called when a folder is opened or changed.
++    fn load_folder_views(&mut self) {
++        if let Some(handler) = &self.state_handler
++            && let Ok(views) = handler.get("folder_views")
++        {
++            self.state.folder_views = views;
++        }
++    }
++
++    /// Changes what is remembered for the folder of a tab, and shows it in all tabs.
++    fn change_folder_view(
++        &mut self,
++        entity_opt: Option<Entity>,
++        change: impl FnOnce(&mut FolderViews, &Location, bool, TabConfig, TabConfig),
++    ) -> Task<Message> {
++        let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
++        self.load_folder_views();
++        let Some(tab) = self.tab_model.data::<Tab>(entity) else {
++            return Task::none();
++        };
++        change(
++            &mut self.state.folder_views,
++            &tab.location,
++            tab.is_photos && self.config.photo_folders,
++            self.config.tab,
++            tab.config,
++        );
++        if let Some(handler) = &self.state_handler
++            && let Err(err) = handler.set("folder_views", &self.state.folder_views)
++        {
++            log::warn!("failed to save folder views: {err:?}");
++        }
++        self.update_config()
++    }
++
++    fn zoom(
++        &mut self,
++        entity_opt: Option<Entity>,
++        zoom: impl FnOnce(View, &mut IconSizes),
++    ) -> Task<Message> {
++        let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
++        match self.tab_model.data::<Tab>(entity) {
++            Some(tab) if !matches!(tab.mode, tab::Mode::Desktop) => {
++                self.change_folder_view(Some(entity), |views, location, photos, default, mut tab| {
++                    zoom(tab.view, &mut tab.icon_sizes);
++                    folder_view::remember(views, location, photos, default, &tab);
++                })
++            }
++            Some(tab) => {
++                let mut config = self.config.tab;
++                zoom(tab.config.view, &mut config.icon_sizes);
++                self.update(Message::TabConfig(config))
++            }
++            None => Task::none(),
++        }
++    }
++
++    fn zoom_step(
++        &mut self,
++        entity_opt: Option<Entity>,
++        step: fn(View, &mut IconSizes),
++    ) -> Task<Message> {
++        let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
++        let width = self.tab_model.data::<Tab>(entity).and_then(|tab| {
++            (!matches!(tab.mode, tab::Mode::Desktop)).then(|| tab.grid_width()).flatten()
++        });
++        self.zoom(Some(entity), |view, sizes| match view {
++            View::Grid => folder_view::zoom_grid(width, sizes, |sizes| step(view, sizes)),
++            View::List => step(view, sizes),
++        })
++    }
++
+     fn update_config(&mut self) -> Task<Message> {
+         self.update_nav_model();
+         // Tabs are collected first to placate the borrowck
+@@ -1868,9 +1971,19 @@ impl App {
+         // Update main conf and each tab with the new config
+         let commands = std::iter::once(cosmic::command::set_theme(self.config.app_theme.theme()))
+             .chain(tabs.into_iter().map(|entity| {
++                let mut config = self.config.tab;
++                if let Some(tab) = self.tab_model.data::<Tab>(entity) {
++                    config = self.tab_config(tab);
++                }
++                if let Some(tab) = self.tab_model.data_mut::<Tab>(entity)
++                    && !matches!(tab.mode, tab::Mode::Desktop)
++                {
++                    // The message keeps the view of the tab
++                    tab.config.view = config.view;
++                }
+                 self.update(Message::TabMessage(
+                     Some(entity),
+-                    tab::Message::Config(self.config.tab),
++                    tab::Message::Config(config),
+                 ))
+             }));
+         Task::batch(commands)
+@@ -2638,6 +2751,11 @@ impl App {
+                     settings::item::builder(fl!("show-recents"))
+                         .toggler(self.config.show_recents, Message::SetShowRecents)
+                 })
++                .add(
++                    settings::item::builder(fl!("photo-folders"))
++                        .description(fl!("photo-folders-description"))
++                        .toggler(self.config.photo_folders, Message::SetPhotoFolders),
++                )
+                 .into(),
+         ])
+         .into()
+@@ -4809,6 +4927,32 @@ impl Application for App {
+             Message::SearchInput(input) => {
+                 return self.search_set_active(Some(input));
+             }
++            Message::FolderViewDefault(entity_opt) => {
++                let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
++                if let Some(tab) = self.tab_model.data::<Tab>(entity) {
++                    let mut config = self.config.tab;
++                    config.view = tab.config.view;
++                    config.icon_sizes = tab.config.icon_sizes;
++                    return self.update(Message::TabConfig(config));
++                }
++            }
++            Message::FolderViewReset(entity_opt) => {
++                return self.change_folder_view(entity_opt, |views, location, _, _, _| {
++                    folder_view::forget(views, location);
++                });
++            }
++            Message::FolderViewSubfolders(entity_opt) => {
++                return self.change_folder_view(
++                    entity_opt,
++                    |views, location, photos, default, tab| {
++                        folder_view::toggle_subfolders(views, location, photos, default, &tab);
++                    },
++                );
++            }
++            Message::SetPhotoFolders(photo_folders) => {
++                config_set!(photo_folders, photo_folders);
++                return self.update_config();
++            }
+             Message::SetShowDetails(show_details) => {
+                 config_set!(show_details, show_details);
+                 return self.update_config();
+@@ -4969,6 +5113,13 @@ impl Application for App {
+                         tab::Command::ChangeLocation(tab_title, tab_path, selection_paths) => {
+                             self.activate_nav_model_location(&tab_path);
+ 
++                            self.load_folder_views();
++                            if let Some(tab) = self.tab_model.data::<Tab>(entity) {
++                                let config = self.tab_config(tab);
++                                if let Some(tab) = self.tab_model.data_mut::<Tab>(entity) {
++                                    tab.config = config;
++                                }
++                            }
+                             self.tab_model.text_set(entity, tab_title);
+                             // clear the prefix selection buffer when changing location
+                             self.type_select_prefix.clear();
+@@ -5145,6 +5296,16 @@ impl Application for App {
+                     tab.location = tab.location.normalize();
+                     if location == tab.location {
+                         tab.parent_item_opt = parent_item_opt;
++                        // Only when the folder is opened: the view must not jump while files come and go
++                        if tab.items_opt.is_none() && matches!(tab.mode, tab::Mode::App) {
++                            tab.is_photos = folder_view::is_photo_folder(&items);
++                            tab.config = folder_view::resolve(
++                                &self.state.folder_views,
++                                &tab.location,
++                                tab.is_photos && self.config.photo_folders,
++                                self.config.tab,
++                            );
++                        }
+                         tab.set_items(items);
+                         let location_str = location.to_string();
+                         let sort = self
+@@ -5196,11 +5357,14 @@ impl Application for App {
+                         return Task::none();
+                     }
+ 
+-                    tab.config.view = view;
+                 }
+-                let mut config = self.config.tab;
+-                config.view = view;
+-                return self.update(Message::TabConfig(config));
++                return self.change_folder_view(
++                    Some(entity),
++                    |views, location, photos, default, mut tab| {
++                        tab.view = view;
++                        folder_view::remember(views, location, photos, default, &tab);
++                    },
++                );
+             }
+             Message::CutPaths(paths) => {
+                 if let Some(tab) = self.tab_model.active_data_mut::<Tab>() {
+@@ -5324,28 +5488,17 @@ impl Application for App {
+             },
+             Message::ZoomDefault(entity_opt) => {
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+-                let mut config = self.config.tab;
+-                if let Some(tab) = self.tab_model.data::<Tab>(entity) {
+-                    zoom_to_default(tab.config.view, &mut config.icon_sizes);
+-                }
+-                return self.update(Message::TabConfig(config));
+-            }
+-            Message::ZoomIn(entity_opt) => {
+-                let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+-                let mut config = self.config.tab;
+-                if let Some(tab) = self.tab_model.data::<Tab>(entity) {
+-                    zoom_in_view(tab.config.view, &mut config.icon_sizes);
+-                }
+-                return self.update(Message::TabConfig(config));
+-            }
+-            Message::ZoomOut(entity_opt) => {
+-                let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+-                let mut config = self.config.tab;
+-                if let Some(tab) = self.tab_model.data::<Tab>(entity) {
+-                    zoom_out_view(tab.config.view, &mut config.icon_sizes);
+-                }
+-                return self.update(Message::TabConfig(config));
++                let is_photos = self.config.photo_folders
++                    && (self.tab_model.data::<Tab>(entity)).is_some_and(|tab| tab.is_photos);
++                return self.zoom(Some(entity), |view, icon_sizes| {
++                    zoom_to_default(view, icon_sizes);
++                    if is_photos && view == View::Grid {
++                        icon_sizes.grid = folder_view::PHOTO_ZOOM;
++                    }
++                });
+             }
++            Message::ZoomIn(entity_opt) => return self.zoom_step(entity_opt, zoom_in_view),
++            Message::ZoomOut(entity_opt) => return self.zoom_step(entity_opt, zoom_out_view),
+             Message::DndEnterNav(entity) => {
+                 if let Some(location) = self.nav_model.data::<Location>(entity) {
+                     self.nav_dnd_hover = Some((location.clone(), Instant::now()));
+@@ -6913,6 +7066,7 @@ impl Application for App {
+             &self.core,
+             self.tab_model.active_data::<Tab>(),
+             &self.config,
++            &self.state.folder_views,
+             &self.modifiers,
+             &self.key_binds,
+             self.clipboard_has_content(),
+diff --git a/src/config.rs b/src/config.rs
+index 45ec2bc..56321f6 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -25,10 +25,15 @@ pub const ICON_SIZE_LIST_CONDENSED: u16 = 48;
+ pub const ICON_SIZE_GRID: u16 = 64;
+ // TODO: 5 is an arbitrary number. Maybe there's a better icon size max
+ pub const ICON_SCALE_MAX: u16 = 5;
++/// Pictures in the grid: 512 pixels, the size of their thumbnails
++pub const ICON_SCALE_MAX_GRID: u16 = 8;
+ 
+ macro_rules! percent {
+     ($perc:expr, $pixel:ident) => {
+-        (($perc.get() as f32 * $pixel as f32) / 100.).clamp(1., ($pixel * ICON_SCALE_MAX) as _)
++        percent!($perc, $pixel, ICON_SCALE_MAX)
++    };
++    ($perc:expr, $pixel:ident, $max:ident) => {
++        (($perc.get() as f32 * $pixel as f32) / 100.).clamp(1., ($pixel * $max) as _)
+     };
+ }
+ 
+@@ -152,6 +157,8 @@ pub enum TypeToSearch {
+ pub struct State {
+     pub sort_names: FxOrderMap<String, (HeadingOptions, bool)>,
+     pub dialog_sort_name: (HeadingOptions, bool),
++    /// Grid or list and the icon size, by folder
++    pub folder_views: crate::folder_view::FolderViews,
+ }
+ 
+ impl Default for State {
+@@ -164,6 +171,7 @@ impl Default for State {
+                 )
+             })),
+             dialog_sort_name: (HeadingOptions::Modified, false),
++            folder_views: Default::default(),
+         }
+     }
+ }
+@@ -215,6 +223,8 @@ pub struct Config {
+     pub parallel_transfers: bool,
+     /// Read copied files back and compare their checksums
+     pub verify_transfers: bool,
++    /// Open folders that mostly hold pictures or videos as a large grid
++    pub photo_folders: bool,
+ }
+ 
+ impl Config {
+@@ -281,6 +291,7 @@ impl Default for Config {
+             type_to_search: TypeToSearch::Recursive,
+             parallel_transfers: false,
+             verify_transfers: false,
++            photo_folders: true,
+         }
+     }
+ }
+@@ -420,7 +431,7 @@ impl IconSizes {
+     }
+ 
+     pub fn grid(&self) -> u16 {
+-        percent!(self.grid, ICON_SIZE_GRID) as _
++        percent!(self.grid, ICON_SIZE_GRID, ICON_SCALE_MAX_GRID) as _
+     }
+ }
+ 
+diff --git a/src/folder_view.rs b/src/folder_view.rs
+new file mode 100644
+index 0000000..51362b5
+--- /dev/null
++++ b/src/folder_view.rs
+@@ -0,0 +1,401 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Remembers grid or list and the icon size per folder, and opens folders that mostly hold pictures
++//! or videos as a large grid.
++
++use serde::{Deserialize, Serialize};
++use std::num::NonZeroU16;
++
++use crate::FxOrderMap;
++use crate::config::{ICON_SCALE_MAX_GRID, ICON_SIZE_GRID, IconSizes, TabConfig};
++use crate::item::{Item, ItemThumbnail};
++use crate::location::Location;
++use crate::tab::View;
++
++/// Icon size of a photo folder, in percent.
++pub const PHOTO_ZOOM: NonZeroU16 = NonZeroU16::new(400).unwrap();
++/// From this icon size on, the grid uses narrow margins and one line for the name.
++pub const COMPACT_FROM: u16 = 192;
++/// Space on each side of a picture in the compact grid.
++pub const COMPACT_MARGIN: u16 = 4;
++/// Space between the columns of the compact grid.
++pub const COMPACT_GAP: u16 = 8;
++/// Fewer pictures do not make a photo folder.
++const MIN_MEDIA: usize = 3;
++const MAX_FOLDERS: usize = 999;
++
++#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
++pub struct FolderView {
++    pub view: View,
++    pub icon_sizes: IconSizes,
++    /// Folders below that have no view of their own use this one
++    #[serde(default)]
++    pub subfolders: bool,
++}
++
++impl FolderView {
++    fn of(config: &TabConfig) -> Self {
++        Self {
++            view: config.view,
++            icon_sizes: config.icon_sizes,
++            subfolders: false,
++        }
++    }
++
++    fn apply(self, config: &mut TabConfig) {
++        config.view = self.view;
++        config.icon_sizes = self.icon_sizes;
++    }
++
++    fn looks_like(&self, config: &TabConfig) -> bool {
++        self.view == config.view && self.icon_sizes == config.icon_sizes
++    }
++}
++
++/// Views by folder, the latest change last.
++pub type FolderViews = FxOrderMap<String, FolderView>;
++
++/// The name a folder is remembered by. The desktop has its own settings.
++fn key(location: &Location) -> Option<String> {
++    match location {
++        Location::Desktop(..) => None,
++        Location::Network(uri, ..) => Some(format!("{}/", uri.trim_end_matches('/'))),
++        Location::Recents | Location::Trash => Some(location.to_string()),
++        // A search shows its results like the folder it looks in
++        Location::Path(_) | Location::Search(..) => location
++            .path_opt()
++            .map(|path| format!("{}/", path.display().to_string().trim_end_matches('/'))),
++    }
++}
++
++/// The nearest folder above that passes its view on.
++fn inherited(views: &FolderViews, key: &str) -> Option<FolderView> {
++    let mut rest = key.trim_end_matches('/');
++    while let Some(end) = rest.rfind('/') {
++        if let Some(found) = views.get(&rest[..=end]).filter(|found| found.subfolders) {
++            return Some(*found);
++        }
++        rest = rest[..end].trim_end_matches('/');
++    }
++    None
++}
++
++/// How the folder looks without a view of its own.
++fn fallback(views: &FolderViews, key: &str, is_photos: bool, default: TabConfig) -> TabConfig {
++    let mut config = default;
++    if let Some(found) = inherited(views, key) {
++        found.apply(&mut config);
++    } else if is_photos {
++        config.view = View::Grid;
++        config.icon_sizes.grid = PHOTO_ZOOM;
++    }
++    config
++}
++
++/// `default` with the view of this folder.
++pub fn resolve(
++    views: &FolderViews,
++    location: &Location,
++    is_photos: bool,
++    default: TabConfig,
++) -> TabConfig {
++    let Some(key) = key(location) else {
++        return default;
++    };
++    if let Some(found) = views.get(&key) {
++        let mut config = default;
++        found.apply(&mut config);
++        return config;
++    }
++    fallback(views, &key, is_photos, default)
++}
++
++/// Remembers the view in `chosen` for this folder, or forgets the folder when it would look the same
++/// without. Returns whether something changed.
++pub fn remember(
++    views: &mut FolderViews,
++    location: &Location,
++    is_photos: bool,
++    default: TabConfig,
++    chosen: &TabConfig,
++) -> bool {
++    let Some(key) = key(location) else {
++        return false;
++    };
++    let old = views.get(&key).copied();
++    let mut new = FolderView::of(chosen);
++    new.subfolders = old.is_some_and(|old| old.subfolders);
++    if !new.subfolders && new.looks_like(&fallback(views, &key, is_photos, default)) {
++        return views.remove(&key).is_some();
++    }
++    insert(views, key, new);
++    old != Some(new)
++}
++
++/// Turns passing the view on to the folders below on or off.
++pub fn toggle_subfolders(
++    views: &mut FolderViews,
++    location: &Location,
++    is_photos: bool,
++    default: TabConfig,
++    current: &TabConfig,
++) {
++    let Some(key) = key(location) else {
++        return;
++    };
++    if passes_on(views, location) {
++        if let Some(old) = views.get_mut(&key) {
++            old.subfolders = false;
++        }
++        remember(views, location, is_photos, default, current);
++    } else {
++        let mut new = FolderView::of(current);
++        new.subfolders = true;
++        insert(views, key, new);
++    }
++}
++
++pub fn forget(views: &mut FolderViews, location: &Location) -> bool {
++    key(location).is_some_and(|key| views.remove(&key).is_some())
++}
++
++pub fn has_own(views: &FolderViews, location: &Location) -> bool {
++    key(location).is_some_and(|key| views.contains_key(&key))
++}
++
++pub fn passes_on(views: &FolderViews, location: &Location) -> bool {
++    key(location).is_some_and(|key| views.get(&key).is_some_and(|view| view.subfolders))
++}
++
++fn insert(views: &mut FolderViews, key: String, view: FolderView) {
++    // The latest change goes last, so that the oldest ones are dropped
++    views.remove(&key);
++    views.insert(key, view);
++    if views.len() > MAX_FOLDERS {
++        *views = views.split_off(views.len() - MAX_FOLDERS);
++    }
++}
++
++/// Columns of the compact grid and the icon size that fills its width. `size` is the smallest one.
++pub fn fill_width(width: usize, size: u16) -> (usize, u16) {
++    let (gap, margin) = (usize::from(COMPACT_GAP), usize::from(2 * COMPACT_MARGIN));
++    let cols = ((width + gap) / (usize::from(size) + margin + gap)).max(1);
++    let filled = (width.saturating_sub(gap * (cols - 1)) / cols).saturating_sub(margin);
++    let max = ICON_SIZE_GRID * ICON_SCALE_MAX_GRID;
++    (cols, (filled.min(usize::from(max)) as u16).max(size))
++}
++
++/// Zooms the grid. Pictures fill the width, so a step that shows as many columns as before would change
++/// nothing: it goes on until the number of columns changes.
++pub fn zoom_grid(width: Option<usize>, sizes: &mut IconSizes, zoom: impl Fn(&mut IconSizes)) {
++    let columns = |sizes: &IconSizes| {
++        (sizes.grid() >= COMPACT_FROM)
++            .then_some(width)
++            .flatten()
++            .map(|width| fill_width(width, sizes.grid()).0)
++    };
++    let before = columns(sizes);
++    loop {
++        let last = *sizes;
++        zoom(sizes);
++        if *sizes == last || before.is_none() || columns(sizes) != before {
++            return;
++        }
++    }
++}
++
++/// Whether most files of a folder are pictures or videos that get a thumbnail. Folders and hidden
++/// files do not count. Files on remote drives have no thumbnails, so they do not count as pictures.
++pub fn is_photo_folder(items: &[Item]) -> bool {
++    mostly_media(
++        items
++            .iter()
++            .filter(|item| !item.hidden && !item.metadata.is_dir())
++            .map(|item| {
++                is_media(&item.mime) && !matches!(item.thumbnail_opt, Some(ItemThumbnail::NotImage))
++            }),
++    )
++}
++
++fn mostly_media(files: impl Iterator<Item = bool>) -> bool {
++    let (mut media, mut all) = (0, 0);
++    for is_media in files {
++        all += 1;
++        media += usize::from(is_media);
++    }
++    media >= MIN_MEDIA && media * 2 > all
++}
++
++fn is_media(mime: &mime_guess::Mime) -> bool {
++    match mime.type_().as_str() {
++        // Icons and drawings are not photos
++        "image" => mime.subtype() != "svg",
++        // TypeScript files share their extension with this video format
++        "video" => mime.subtype() != "mp2t",
++        _ => false,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::path::PathBuf;
++
++    fn folder(path: &str) -> Location {
++        Location::Path(PathBuf::from(path))
++    }
++
++    fn zoomed(view: View, grid: u16) -> TabConfig {
++        let mut config = TabConfig::default();
++        config.view = view;
++        config.icon_sizes.grid = NonZeroU16::new(grid).unwrap();
++        config
++    }
++
++    #[test]
++    fn a_folder_keeps_its_view_and_others_do_not_get_it() {
++        let (mut views, default) = (FolderViews::default(), TabConfig::default());
++        let chosen = zoomed(View::Grid, 300);
++        assert!(remember(
++            &mut views,
++            &folder("/a/b"),
++            false,
++            default,
++            &chosen
++        ));
++        assert_eq!(resolve(&views, &folder("/a/b/"), false, default), chosen);
++        for other in ["/a", "/a/b/c", "/a/bc"] {
++            assert_eq!(resolve(&views, &folder(other), false, default), default);
++        }
++    }
++
++    #[test]
++    fn other_settings_come_from_the_default() {
++        let (mut views, mut default) = (FolderViews::default(), TabConfig::default());
++        remember(
++            &mut views,
++            &folder("/a"),
++            false,
++            default,
++            &zoomed(View::Grid, 300),
++        );
++        default.show_hidden = true;
++        assert!(resolve(&views, &folder("/a"), false, default).show_hidden);
++    }
++
++    #[test]
++    fn going_back_to_the_normal_look_forgets_the_folder() {
++        let (mut views, default) = (FolderViews::default(), TabConfig::default());
++        let a = folder("/a");
++        remember(&mut views, &a, false, default, &zoomed(View::Grid, 300));
++        assert!(has_own(&views, &a));
++        assert!(remember(&mut views, &a, false, default, &default));
++        assert!(!has_own(&views, &a));
++        assert!(!remember(&mut views, &a, false, default, &default));
++    }
++
++    #[test]
++    fn a_choice_beats_the_photo_view_also_when_it_is_the_default() {
++        let (mut views, default) = (FolderViews::default(), TabConfig::default());
++        let a = folder("/a");
++        let photos = resolve(&views, &a, true, default);
++        assert_eq!(
++            (photos.view, photos.icon_sizes.grid),
++            (View::Grid, PHOTO_ZOOM)
++        );
++        remember(&mut views, &a, true, default, &default);
++        assert_eq!(resolve(&views, &a, true, default), default);
++    }
++
++    #[test]
++    fn subfolders_use_the_nearest_view_that_is_passed_on() {
++        let (mut views, default) = (FolderViews::default(), TabConfig::default());
++        let (far, near) = (zoomed(View::Grid, 200), zoomed(View::Grid, 300));
++        toggle_subfolders(&mut views, &folder("/a"), false, default, &far);
++        toggle_subfolders(&mut views, &folder("/a/b"), false, default, &near);
++        assert_eq!(resolve(&views, &folder("/a/x/y"), true, default), far);
++        assert_eq!(resolve(&views, &folder("/a/b/c"), false, default), near);
++        // Its own view wins
++        remember(&mut views, &folder("/a/b/c"), false, default, &default);
++        assert_eq!(resolve(&views, &folder("/a/b/c"), false, default), default);
++        // Off again: /a/b looks the same, the folders below do not
++        toggle_subfolders(&mut views, &folder("/a/b"), false, default, &near);
++        assert_eq!(resolve(&views, &folder("/a/b"), false, default), near);
++        assert_eq!(resolve(&views, &folder("/a/b/d"), false, default), far);
++    }
++
++    #[test]
++    fn the_root_folder_can_pass_its_view_on() {
++        let (mut views, default) = (FolderViews::default(), TabConfig::default());
++        let chosen = zoomed(View::Grid, 200);
++        toggle_subfolders(&mut views, &folder("/"), false, default, &chosen);
++        assert_eq!(resolve(&views, &folder("/a/b"), false, default), chosen);
++        assert_eq!(resolve(&views, &folder("/"), false, default), chosen);
++    }
++
++    #[test]
++    fn the_oldest_folders_are_dropped() {
++        let (mut views, default) = (FolderViews::default(), TabConfig::default());
++        for i in 0..=MAX_FOLDERS {
++            let chosen = zoomed(View::Grid, 300);
++            remember(
++                &mut views,
++                &folder(&format!("/{i}")),
++                false,
++                default,
++                &chosen,
++            );
++        }
++        assert_eq!(views.len(), MAX_FOLDERS);
++        assert!(!has_own(&views, &folder("/0")) && has_own(&views, &folder("/1")));
++    }
++
++    #[test]
++    fn photo_folders_are_mostly_pictures() {
++        let files = |media, other| {
++            mostly_media(std::iter::repeat_n(true, media).chain(std::iter::repeat_n(false, other)))
++        };
++        assert!(files(3, 0) && files(3, 2) && files(378, 100));
++        assert!(!files(0, 0) && !files(2, 0) && !files(3, 3) && !files(10, 40));
++    }
++
++    #[test]
++    fn pictures_fill_the_width() {
++        for width in [300, 1040, 1056, 2500] {
++            let (cols, size) = fill_width(width, 256);
++            let used = cols * usize::from(size + 2 * COMPACT_MARGIN) + (cols - 1) * 8;
++            assert!(
++                size >= 256 && used <= width && width - used < cols,
++                "{width}: {cols} {size}"
++            );
++        }
++        // Narrower than one picture, and wider than the largest one
++        assert_eq!(fill_width(100, 256), (1, 256));
++        assert_eq!(fill_width(700, 512), (1, 512));
++    }
++
++    #[test]
++    fn every_zoom_step_changes_the_columns() {
++        use crate::zoom::{zoom_in_view, zoom_out_view};
++        let mut sizes = zoomed(View::Grid, 400).icon_sizes;
++        let mut cols = vec![fill_width(1600, sizes.grid()).0];
++        for _ in 0..3 {
++            zoom_grid(Some(1600), &mut sizes, |sizes| {
++                zoom_in_view(View::Grid, sizes)
++            });
++            cols.push(fill_width(1600, sizes.grid()).0);
++        }
++        assert_eq!(cols, [5, 4, 3, 3]);
++        zoom_grid(Some(1600), &mut sizes, |sizes| {
++            zoom_out_view(View::Grid, sizes)
++        });
++        assert_eq!(fill_width(1600, sizes.grid()).0, 4);
++    }
++
++    #[test]
++    fn media_types() {
++        let media = |mime: &str| is_media(&mime.parse().unwrap());
++        assert!(media("image/jpeg") && media("image/heif") && media("video/mp4"));
++        assert!(!media("image/svg+xml") && !media("video/mp2t") && !media("text/plain"));
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 7cc53b6..d526de1 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -21,6 +21,7 @@ pub mod config;
+ mod context_action;
+ pub mod dialog;
+ mod dir_icon;
++mod folder_view;
+ pub mod format_time;
+ pub mod item;
+ mod key_bind;
+diff --git a/src/menu.rs b/src/menu.rs
+index fb72033..56a84cd 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -15,6 +15,7 @@ use std::sync::LazyLock;
+ use crate::app::{Action, Message};
+ use crate::config::{Config, ContextActionPreset};
+ use crate::fl;
++use crate::folder_view::{self, FolderViews};
+ use crate::item::ItemMetadata;
+ use crate::location::{Location, SearchLocation};
+ use crate::tab::{self, HeadingOptions, LocationMenuAction, Tab};
+@@ -554,6 +555,7 @@ pub fn menu_bar<'a>(
+     core: &Core,
+     tab_opt: Option<&Tab>,
+     config: &Config,
++    folder_views: &FolderViews,
+     modifiers: &Modifiers,
+     key_binds: &HashMap<KeyBind, Action>,
+     clipboard_paste_available: bool,
+@@ -681,6 +683,27 @@ pub fn menu_bar<'a>(
+                             Action::TabViewList,
+                         ),
+                         menu::Item::Divider,
++                        menu::Item::CheckBox(
++                            fl!("folder-view-subfolders"),
++                            None,
++                            tab_opt.is_some_and(|tab| {
++                                folder_view::passes_on(folder_views, &tab.location)
++                            }),
++                            Action::FolderViewSubfolders,
++                        ),
++                        menu_button_optional(
++                            fl!("folder-view-reset"),
++                            Action::FolderViewReset,
++                            tab_opt.is_some_and(|tab| {
++                                folder_view::has_own(folder_views, &tab.location)
++                            }),
++                        ),
++                        menu::Item::Button(
++                            fl!("folder-view-default"),
++                            None,
++                            Action::FolderViewDefault,
++                        ),
++                        menu::Item::Divider,
+                         menu::Item::CheckBox(
+                             fl!("show-hidden-files"),
+                             None,
+diff --git a/src/tab.rs b/src/tab.rs
+index b226b39..61f32ed 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -545,6 +545,8 @@ pub struct Tab {
+     pub history_i: usize,
+     pub history: Vec<Location>,
+     pub config: TabConfig,
++    /// Mostly pictures or videos when the folder was opened
++    pub(crate) is_photos: bool,
+     pub thumb_config: ThumbCfg,
+     pub sort_name: HeadingOptions,
+     pub sort_direction: bool,
+@@ -652,6 +654,7 @@ impl Tab {
+             history_i: 0,
+             history,
+             config,
++            is_photos: false,
+             thumb_config,
+             sort_name,
+             sort_direction,
+@@ -1186,6 +1189,7 @@ impl Tab {
+         self.location_title = self.location.title();
+         self.edit_location = None;
+         self.items_opt = None;
++        self.is_photos = false;
+         //TODO: remember scroll by location?
+         self.scroll_opt = None;
+         self.select_focus = None;
+@@ -3367,6 +3371,13 @@ impl Tab {
+         .into()
+     }
+ 
++    /// Width the grid can use.
++    pub(crate) fn grid_width(&self) -> Option<usize> {
++        let margins = 2 * usize::from(theme::spacing().space_xxs);
++        let size = self.size_opt.get()?;
++        Some((size.width.floor() as usize).saturating_sub(margins))
++    }
++
+     pub fn grid_view(
+         &self,
+     ) -> (
+@@ -3392,10 +3403,22 @@ impl Tab {
+             grid_spacing = desktop_config.grid_spacing_for(space_xxs);
+         }
+ 
+-        let text_height = 3 * 20; // 3 lines of text
+-        let item_width = (3 * space_xxs + icon_sizes.grid() + 3 * space_xxs) as usize;
+-        let item_height =
+-            (space_xxxs + icon_sizes.grid() + space_xxxs + text_height + space_xxxs) as usize;
++        // Large pictures sit close together, with the name on one line
++        let compact = !matches!(self.mode, Mode::Desktop)
++            && icon_sizes.grid() >= crate::folder_view::COMPACT_FROM;
++        let name_lines = if compact { 1 } else { 3 };
++        let mut icon_size = icon_sizes.grid();
++        let mut side_space = 3 * space_xxs;
++        if compact {
++            grid_spacing = crate::folder_view::COMPACT_GAP;
++            side_space = crate::folder_view::COMPACT_MARGIN;
++            if let Some(width) = self.grid_width() {
++                icon_size = crate::folder_view::fill_width(width, icon_size).1;
++            }
++        }
++        let text_height = name_lines * 20;
++        let item_width = (side_space + icon_size + side_space) as usize;
++        let item_height = (space_xxxs + icon_size + space_xxxs + text_height + space_xxxs) as usize;
+ 
+         let (width, height) = match self.size_opt.get() {
+             Some(size) => (
+@@ -3488,7 +3511,7 @@ impl Tab {
+                         widget::button::custom(
+                             widget::icon::icon(item.icon_handle_grid.clone())
+                                 .content_fit(ContentFit::Contain)
+-                                .size(icon_sizes.grid()),
++                                .size(icon_size),
+                         )
+                         .padding(space_xxxs)
+                         .class(button_style(
+@@ -3501,7 +3524,13 @@ impl Tab {
+                         ))
+                         .into(),
+                         widget::tooltip(
+-                            widget::button::custom(Item::grid_display_name(&item.display_name))
++                            widget::button::custom(
++                                Item::grid_display_name(&item.display_name).ellipsize(
++                                    text::Ellipsize::Middle(text::EllipsizeHeightLimit::Lines(
++                                        name_lines.into(),
++                                    )),
++                                ),
++                            )
+                                 .id(item.state.button_id.clone())
+                                 .padding([0, space_xxxs])
+                                 .class(button_style(
+diff --git a/src/zoom.rs b/src/zoom.rs
+index 89ae5b8..933de25 100644
+--- a/src/zoom.rs
++++ b/src/zoom.rs
+@@ -1,11 +1,12 @@
+ use std::num::NonZeroU16;
+ 
+-use crate::config::IconSizes;
++use crate::config::{ICON_SCALE_MAX_GRID, IconSizes};
+ use crate::tab::View;
+ 
+ static DEFAULT_ZOOM: NonZeroU16 = NonZeroU16::new(100).unwrap();
+ static MIN_ZOOM: NonZeroU16 = NonZeroU16::new(50).unwrap();
+ static MAX_ZOOM: NonZeroU16 = NonZeroU16::new(500).unwrap();
++static MAX_ZOOM_GRID: NonZeroU16 = NonZeroU16::new(100 * ICON_SCALE_MAX_GRID).unwrap();
+ const ZOOM_STEP: u16 = 25;
+ 
+ pub(crate) const fn zoom_to_default(view: View, icon_sizes: &mut IconSizes) {
+@@ -17,7 +18,7 @@ pub(crate) fn zoom_in_view(view: View, icon_sizes: &mut IconSizes) {
+     let icon_size = select_resized_icon(view, icon_sizes);
+ 
+     let mut step = MIN_ZOOM;
+-    while step <= MAX_ZOOM {
++    while step <= max_zoom(view) {
+         if *icon_size < step {
+             *icon_size = step;
+             break;
+@@ -32,7 +33,7 @@ pub(crate) fn zoom_in_view(view: View, icon_sizes: &mut IconSizes) {
+ pub(crate) fn zoom_out_view(view: View, icon_sizes: &mut IconSizes) {
+     let icon_size = select_resized_icon(view, icon_sizes);
+ 
+-    let mut step = MAX_ZOOM;
++    let mut step = max_zoom(view);
+     while step >= MIN_ZOOM {
+         if *icon_size > step {
+             *icon_size = step;
+@@ -45,6 +46,13 @@ pub(crate) fn zoom_out_view(view: View, icon_sizes: &mut IconSizes) {
+     }
+ }
+ 
++const fn max_zoom(view: View) -> NonZeroU16 {
++    match view {
++        View::Grid => MAX_ZOOM_GRID,
++        View::List => MAX_ZOOM,
++    }
++}
++
+ const fn select_resized_icon(view: View, icon_sizes: &mut IconSizes) -> &mut NonZeroU16 {
+     match view {
+         View::Grid => &mut icon_sizes.grid,

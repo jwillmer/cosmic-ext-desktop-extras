@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:01:24 +0100
-Subject: [PATCH 06/15] Test archives for errors from the context menu
+Subject: [PATCH 06/20] Test archives for errors from the context menu
 
 Runs as a queued operation. Says when there are no errors, and names the broken files otherwise.
 Failed operations no longer keep or show the password.
@@ -52,7 +52,7 @@ index b6628e7..35bee2e 100644
  
  ## Empty Trash Dialog
 diff --git a/src/app.rs b/src/app.rs
-index adcc855..5ac96c6 100644
+index 80bb983..d97caf4 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -189,6 +189,7 @@ pub enum Action {
@@ -88,7 +88,7 @@ index adcc855..5ac96c6 100644
              }
          }
          self.start_next_operation();
-@@ -3438,6 +3441,10 @@ impl Application for App {
+@@ -3428,6 +3431,10 @@ impl Application for App {
                                      paths: paths.clone(),
                                      password: Some(password),
                                  },
@@ -99,7 +99,7 @@ index adcc855..5ac96c6 100644
                                  _ => unreachable!(),
                              };
                              tasks.push(self.operation(new_op));
-@@ -5060,6 +5067,12 @@ impl Application for App {
+@@ -5050,6 +5057,12 @@ impl Application for App {
                      }
                  }
              }
@@ -112,7 +112,7 @@ index adcc855..5ac96c6 100644
              Message::TabView(entity_opt, view) => {
                  let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
                  if let Some(tab) = self.tab_model.data_mut::<Tab>(entity) {
-@@ -5957,7 +5970,7 @@ impl Application for App {
+@@ -5942,7 +5955,7 @@ impl Application for App {
                  //TODO: nice description of error
                  widget::dialog()
                      .title("Failed operation")
@@ -121,7 +121,7 @@ index adcc855..5ac96c6 100644
                      .icon(icon::from_name("dialog-error").size(64))
                      .primary_action(
                          widget::button::suggested(fl!("retry")).on_press(Message::DialogComplete),
-@@ -5993,7 +6006,7 @@ impl Application for App {
+@@ -5978,7 +5991,7 @@ impl Application for App {
                  let errors: Vec<String> = ids
                      .iter()
                      .filter_map(|id| match self.failed_operations.get(id) {
@@ -130,7 +130,7 @@ index adcc855..5ac96c6 100644
                          _ => None,
                      })
                      .collect();
-@@ -6023,8 +6036,11 @@ impl Application for App {
+@@ -6008,8 +6021,11 @@ impl Application for App {
                          .id(self.dialog_text_input.clone()),
                  )
                  .primary_action(
@@ -159,10 +159,10 @@ index 19e956e..fb72033 100644
                  children.push(menu_item(fl!("compress"), Action::Compress));
                  children.push(menu::Item::Divider);
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index c67d416..335ce14 100644
+index d701334..ee4f8ce 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
-@@ -464,6 +464,11 @@ pub enum Operation {
+@@ -467,6 +467,11 @@ pub enum Operation {
          path: PathBuf,
          mode: u32,
      },
@@ -174,7 +174,7 @@ index c67d416..335ce14 100644
  }
  
  #[derive(Clone, Debug)]
-@@ -602,6 +607,12 @@ impl Operation {
+@@ -605,6 +610,12 @@ impl Operation {
                      mode = format!("{:#03o}", mode)
                  )
              }
@@ -187,7 +187,7 @@ index c67d416..335ce14 100644
          }
      }
  
-@@ -683,9 +694,34 @@ impl Operation {
+@@ -686,9 +697,34 @@ impl Operation {
                      mode = format!("{:#03o}", mode)
                  )
              }
@@ -222,7 +222,7 @@ index c67d416..335ce14 100644
      pub const fn show_progress_notification(&self) -> bool {
          // Long running operations show a progress notification
          match self {
-@@ -697,7 +733,8 @@ impl Operation {
+@@ -700,7 +736,8 @@ impl Operation {
              | Self::Extract { .. }
              | Self::Move { .. }
              | Self::PermanentlyDelete { .. }
@@ -232,7 +232,7 @@ index c67d416..335ce14 100644
              Self::NewFile { .. }
              | Self::NewFolder { .. }
              | Self::RemoveFromRecents { .. }
-@@ -712,6 +749,7 @@ impl Operation {
+@@ -715,6 +752,7 @@ impl Operation {
              Self::Compress { .. } => Some(self.completed_text()),
              Self::Delete { .. } => Some(self.completed_text()),
              Self::Extract { .. } => Some(self.completed_text()),
@@ -240,7 +240,7 @@ index c67d416..335ce14 100644
              //TODO: more toasts
              _ => None,
          }
-@@ -1240,6 +1278,12 @@ impl Operation {
+@@ -1228,6 +1266,12 @@ impl Operation {
                  .map_err(|e| OperationError::from_err(e, &controller))?;
                  Ok(OperationSelection::default())
              }

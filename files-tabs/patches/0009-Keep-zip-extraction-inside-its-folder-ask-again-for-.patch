@@ -1,14 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:13:45 +0100
-Subject: [PATCH 09/15] Keep zip extraction inside its folder, ask again for
+Subject: [PATCH 09/20] Keep zip extraction inside its folder, ask again for
  passwords on retry
 
 A zip could bring a link and then write through it to any place. Failed operations do not keep
 their password, so a retry asks for it instead of running without one.
 
 diff --git a/src/app.rs b/src/app.rs
-index 3c0c1fa..51f3ecc 100644
+index a44258d..6dc25fb 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -1317,6 +1317,12 @@ impl App {
@@ -25,7 +25,7 @@ index 3c0c1fa..51f3ecc 100644
              return Task::none();
          };
 diff --git a/src/archive.rs b/src/archive.rs
-index 2f91888..e540db4 100644
+index 45e89d8..5161be7 100644
 --- a/src/archive.rs
 +++ b/src/archive.rs
 @@ -152,6 +152,21 @@ fn zip_extract<R: io::Read + io::Seek, P: AsRef<Path>>(
@@ -49,26 +49,24 @@ index 2f91888..e540db4 100644
 +
      let mut buffer = vec![0; 4 * 1024 * 1024];
      let total_files = archive.len();
-     let mut dirty_fds = Vec::with_capacity(total_files);
-@@ -180,8 +195,12 @@ fn zip_extract<R: io::Read + io::Seek, P: AsRef<Path>>(
+     let mut dirty_fds = Vec::with_capacity(SYNC_BATCH);
+@@ -180,8 +195,10 @@ fn zip_extract<R: io::Read + io::Seek, P: AsRef<Path>>(
              .ok_or(ZipError::InvalidArchive("Invalid file path".into()))?;
  
          let outpath = directory.as_ref().join(filepath);
 +        check_no_link(directory.as_ref(), &outpath)?;
  
--        if let Some(last_modified) = file.last_modified() {
-+        // Setting the time of a link would change the file it leads to
-+        if !file.is_symlink()
-+            && let Some(last_modified) = file.last_modified()
-+        {
+-        if (file.is_dir() || file.is_symlink())
++        // Setting the time of a link would change the file it leads to. Files get theirs below.
++        if file.is_dir()
+             && let Some(last_modified) = file.last_modified()
+         {
              files_by_last_modified.push((outpath.clone(), last_modified));
-         }
- 
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index 064a839..1a580bd 100644
+index eca228f..fe86c7e 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
-@@ -736,6 +736,35 @@ impl Operation {
+@@ -739,6 +739,35 @@ impl Operation {
          )
      }
  
@@ -104,7 +102,7 @@ index 064a839..1a580bd 100644
      /// Failed operations are shown and kept, their passwords must not be. An empty one stays.
      pub fn without_password(mut self) -> Self {
          if let Self::Compress { password, .. }
-@@ -1652,4 +1681,56 @@ mod tests {
+@@ -1642,4 +1671,56 @@ mod tests {
  
          Ok(())
      }

@@ -1,4 +1,4 @@
-# Files: tab counts, transfer queue, 7z archives
+# Files: photo folders, transfer queue, 7z archives, tab counts
 
 Blog posts: [a transfer queue for COSMIC Files](https://jwillmer.de/blog/projects/cosmic-files-transfer-queue.html) ·
 [folders with their own icons](https://jwillmer.de/blog/projects/cosmic-text-editor-find-and-folder-icons.html)
@@ -11,6 +11,7 @@ were tested on. It also:
 
 - copies and moves [one after the other](#transfer-queue) instead of all at once, continues them
   after a crash or a restart, and can check every copy
+- shows [folders of pictures](#photo-folders) as a large grid, with a preview and a way to pick the best ones
 - opens, tests and creates [7z archives](#archives), and opens RAR and ISO files
 - opens windows faster when many drives or network shares are connected
 - gives folders [their own icon](#folder-icons)
@@ -53,6 +54,31 @@ you clear it.
 **Check copies (CRC).** Off by default. When on, Files reads every copy back from the drive and
 compares it with the original. A copy that differs is removed and the original is kept. This takes
 longer, because every file is read a second time.
+
+## Photo folders
+
+A folder that holds mostly pictures and videos opens as a large grid with little space between them. Subfolders
+do not count, so an album with a few folders in it is still an album. Photos are shown upright, the way the
+camera was held.
+
+**Every folder remembers its view.** Grid or list, the picture size (Ctrl and + or -) and the sorting belong to
+the folder you set them in. The **View** menu has the rest:
+
+| Entry | What it does |
+|---|---|
+| Use this view for subfolders | The folders inside look the same, until you change one of them |
+| Reset the view of this folder | Back to the automatic view |
+| Use this view as the default | For all folders you did not set yourself |
+
+![The preview in COSMIC Files: a large photo, its neighbours in a strip below with the current one highlighted and two marked, and a bar to show, copy or move the 12 marked files](../docs/media/files-photos.svg)
+
+**Large preview.** Select a picture and press Space. It fills the tab, with its neighbours in a strip below. The
+arrow keys, the mouse wheel or a click in the strip go to another one. Space or Esc closes the preview, and the
+folder is still where you were. Delete moves a picture to the trash and shows the next one.
+
+**Pick the best ones.** Press Insert to mark a file, or M in the preview. Marks stay while you browse on, also
+into other folders. The bar at the bottom shows how many there are, and can show only the marked ones, or copy
+or move them all together. Marks are gone when you close the tab.
 
 ## Archives
 
@@ -113,12 +139,11 @@ icons are not affected either way.
 
 ## Settings
 
-Both are in **Edit > History...**:
-
-| Setting | Default | What it does |
-|---|---|---|
-| One transfer at a time | on | Off: transfers run at the same time, as in stock COSMIC Files |
-| Check copies (CRC) | off | Compares every copy with its original |
+| Setting | Where | Default | What it does |
+|---|---|---|---|
+| One transfer at a time | **Edit > History...** | on | Off: transfers run at the same time, as in stock COSMIC Files |
+| Check copies (CRC) | **Edit > History...** | off | Compares every copy with its original |
+| Open photo folders as a large grid | **View > Settings...** | on | Off: such folders open like any other |
 
 ## Known limits
 
@@ -126,6 +151,9 @@ Both are in **Edit > History...**:
 - Folder icons from `.directory` show in the file manager windows and their sidebar, not in the
   desktop icons (those are COSMIC's own). Folders on network shares (smb, sftp, nfs) keep the
   plain icon. After you add or edit a `.directory` file, reload the folder that lists it (F5).
+- Folders on network shares that Files opens itself (smb, sftp) have no small pictures, so they do not open as a
+  photo folder. Shares mounted by the system do.
+- The preview shows pictures and texts, not videos.
 - Only copies and moves can continue after a restart, not packing and unpacking. A transfer you cancel
   is not kept.
 - Closing the window while a transfer runs lets it finish. A paused one, or one that has a question, stops;

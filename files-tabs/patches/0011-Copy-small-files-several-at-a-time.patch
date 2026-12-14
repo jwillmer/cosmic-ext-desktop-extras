@@ -1,14 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 18:18:50 +0100
-Subject: [PATCH 11/15] Copy small files several at a time
+Subject: [PATCH 11/20] Copy small files several at a time
 
 
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index e2a20bb..33856ba 100644
+index 5c2ab42..b204d60 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
-@@ -34,6 +34,7 @@ pub mod reader;
+@@ -35,6 +35,7 @@ pub mod reader;
  
  use self::recursive::{Context, Method, OpFlow};
  pub mod recursive;
@@ -17,7 +17,7 @@ index e2a20bb..33856ba 100644
  async fn handle_replace(
      msg_tx: Arc<TokioMutex<Sender<Message>>>,
 diff --git a/src/operation/recursive.rs b/src/operation/recursive.rs
-index 6972072..558fc87 100644
+index 1bb8ab6..f639270 100644
 --- a/src/operation/recursive.rs
 +++ b/src/operation/recursive.rs
 @@ -1,6 +1,7 @@
@@ -45,7 +45,7 @@ index 6972072..558fc87 100644
  use std::time::Instant;
  use walkdir::WalkDir;
  
-@@ -136,6 +138,11 @@ pub struct Context {
+@@ -133,6 +135,11 @@ pub struct Context {
      reused: bool,
      /// This run created the target, so it may remove it after an error.
      created: bool,
@@ -57,7 +57,7 @@ index 6972072..558fc87 100644
  }
  
  pub trait OnProgress: Fn(&Op, &Progress) + 'static {}
-@@ -164,6 +171,9 @@ impl Context {
+@@ -161,6 +168,9 @@ impl Context {
              crc: None,
              reused: false,
              created: false,
@@ -67,7 +67,7 @@ index 6972072..558fc87 100644
          }
      }
  
-@@ -201,6 +211,17 @@ impl Context {
+@@ -198,6 +208,17 @@ impl Context {
              .map_err(|_| OperationError::from_err("failed to prepare", &self.controller))?
              .map_err(|err| OperationError::from_err(err, &self.controller))?;
          }
@@ -85,7 +85,7 @@ index 6972072..558fc87 100644
          for (from_parent, to_parent) in from_to_pairs {
              self.controller
                  .check()
-@@ -230,6 +251,7 @@ impl Context {
+@@ -227,6 +248,7 @@ impl Context {
                  ));
              }
  
@@ -93,7 +93,7 @@ index 6972072..558fc87 100644
              for entry in WalkDir::new(&from_parent).follow_root_links(false) {
                  self.controller
                      .check()
-@@ -314,6 +336,10 @@ impl Context {
+@@ -311,6 +333,10 @@ impl Context {
                  if let Some(parent) = op.to.parent() {
                      dirty_dirs.insert(parent.to_path_buf());
                  }
@@ -104,7 +104,7 @@ index 6972072..558fc87 100644
                  ops.push(op);
              }
  
-@@ -324,16 +350,7 @@ impl Context {
+@@ -321,16 +347,7 @@ impl Context {
          cleanup_ops.reverse();
          ops.append(&mut cleanup_ops);
  
@@ -122,7 +122,7 @@ index 6972072..558fc87 100644
  
          let verify = self.controller.verify();
          self.controller
-@@ -341,7 +358,14 @@ impl Context {
+@@ -338,7 +355,14 @@ impl Context {
  
          let mut cleaning_up = false;
          let total_ops = ops.len();
@@ -138,16 +138,7 @@ index 6972072..558fc87 100644
              self.controller
                  .check()
                  .await
-@@ -353,7 +377,7 @@ impl Context {
-                 sync_to_disk(std::mem::take(&mut dirty_fds))
-                     .await
-                     .map_err(|e| OperationError::from_err(e, &self.controller))?;
--                sync_dirs(std::mem::take(&mut dirty_dirs), &self.controller).await?;
-+                self.flush(std::mem::take(&mut dirty_dirs)).await?;
-                 if let Some(transfer) = self.controller.transfer() {
-                     transfer.items_complete(&self.op_sel.ignored);
-                 }
-@@ -371,7 +395,7 @@ impl Context {
+@@ -365,7 +389,7 @@ impl Context {
                  current_bytes: 0,
                  total_bytes: None,
              };
@@ -156,7 +147,7 @@ index 6972072..558fc87 100644
              let result = op.run(self, progress).await.map_err(|err| {
                  OperationError::from_err(
                      format!(
-@@ -403,9 +427,9 @@ impl Context {
+@@ -395,9 +419,9 @@ impl Context {
              match flow {
                  OpFlow::Continue | OpFlow::Skip => {
                      // The from path is ignored in the operation selection if it is a top level item
@@ -168,18 +159,21 @@ index 6972072..558fc87 100644
                      }
                  }
                  OpFlow::Cancelled => return Ok(OpFlow::Cancelled),
-@@ -416,11 +440,91 @@ impl Context {
-         sync_to_disk(dirty_fds)
-             .await
-             .map_err(|e| OperationError::from_err(e, &self.controller))?;
--        sync_dirs(dirty_dirs, &self.controller).await?;
-+        self.flush(dirty_dirs).await?;
+@@ -415,7 +439,7 @@ impl Context {
+         dirty_dirs: &mut HashSet<PathBuf>,
+     ) -> Result<(), OperationError> {
+         self.flush(std::mem::take(dirty_fds)).await?;
+-        sync_dirs(std::mem::take(dirty_dirs), &self.controller).await
++        self.flush_disks(std::mem::take(dirty_dirs)).await
+     }
  
-         Ok(OpFlow::Continue)
+     async fn flush(&self, fds: Vec<(compio::fs::File, PathBuf)>) -> Result<(), OperationError> {
+@@ -424,6 +448,86 @@ impl Context {
+             .map_err(|e| OperationError::from_err(e, &self.controller))
      }
  
 +    /// Flushes what `copy_ahead` wrote, and the folders.
-+    async fn flush(&self, mut dirs: HashSet<PathBuf>) -> Result<(), OperationError> {
++    async fn flush_disks(&self, mut dirs: HashSet<PathBuf>) -> Result<(), OperationError> {
 +        let disks = self.disks.clone();
 +        let rest = compio::runtime::spawn_blocking(move || {
 +            disks.flush()?;
@@ -261,7 +255,7 @@ index 6972072..558fc87 100644
      pub fn on_progress<F: OnProgress>(mut self, f: F) -> Self {
          self.on_progress = Box::new(f);
          self
-@@ -532,6 +636,21 @@ impl Op {
+@@ -535,6 +639,21 @@ impl Op {
              return Ok(OpResult::skip());
          }
  
@@ -283,7 +277,7 @@ index 6972072..558fc87 100644
          if self.is_done_earlier(ctx).await {
              if matches!(
                  self.kind,
-@@ -1157,10 +1276,71 @@ impl Op {
+@@ -1160,10 +1279,71 @@ impl Op {
      }
  }
  

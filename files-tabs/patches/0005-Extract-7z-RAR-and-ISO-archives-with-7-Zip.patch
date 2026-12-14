@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 16:59:44 +0100
-Subject: [PATCH 05/15] Extract 7z, RAR and ISO archives with 7-Zip
+Subject: [PATCH 05/20] Extract 7z, RAR and ISO archives with 7-Zip
 
 The external 7-Zip program reads the types that have no built-in code path. It gets the password
 on its standard input, can be paused and cancelled, and can only write to the new folder. Without
@@ -62,7 +62,7 @@ index 6a48965..b6628e7 100644
  empty-trash = Empty trash
  empty-trash-title = Empty trash?
 diff --git a/src/app.rs b/src/app.rs
-index 6ad257b..adcc855 100644
+index 110195b..80bb983 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -810,14 +810,15 @@ impl App {
@@ -84,12 +84,12 @@ index 6ad257b..adcc855 100644
              }
              groups.entry(mime).or_default().push(path);
 diff --git a/src/archive.rs b/src/archive.rs
-index 07cfd61..2f91888 100644
+index eef878e..45e89d8 100644
 --- a/src/archive.rs
 +++ b/src/archive.rs
 @@ -1,9 +1,11 @@
  use crate::mime_icon::mime_for_path;
- use crate::operation::{Controller, OpReader, OperationError, OperationErrorType};
+ use crate::operation::{Controller, OpReader, OperationError, OperationErrorType, SYNC_BATCH};
 +use crate::sevenzip;
  use cosmic::iced::futures;
  use jiff::Zoned;
@@ -149,10 +149,10 @@ index 5e8a2e8..19e956e 100644
                      children.push(menu_item(fl!("extract-here"), Action::ExtractHere));
                      children.push(menu_item(fl!("extract-to"), Action::ExtractTo));
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index 640e888..c67d416 100644
+index f688b3a..d701334 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
-@@ -84,7 +84,7 @@ fn get_directory_name(file_name: &str) -> &str {
+@@ -85,7 +85,7 @@ fn get_directory_name(file_name: &str) -> &str {
              return stripped;
          }
      }

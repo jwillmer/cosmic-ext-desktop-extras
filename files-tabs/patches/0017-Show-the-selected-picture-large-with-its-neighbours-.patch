@@ -1,0 +1,1315 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Mon, 14 Dec 2026 12:41:57 +0100
+Subject: [PATCH 17/20] Show the selected picture large with its neighbours in
+ a strip, and turn photos upright
+
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index 156b2c4..1f57c77 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -481,6 +481,8 @@ photo-folders-description = Für Ordner, die überwiegend Bilder oder Videos ent
+ show-hidden-files = Versteckte Dateien anzeigen
+ list-directories-first = Verzeichnisse zuerst auflisten
+ gallery-preview = Galerie-Vorschau
++close-preview = Vorschau schließen
++picture-unreadable = Dieses Bild lässt sich nicht lesen
+ menu-settings = Einstellungen ...
+ menu-about = Über COSMIC Dateien ...
+ 
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 6109e66..40500ab 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -476,6 +476,8 @@ photo-folders-description = For folders that mostly hold pictures or videos
+ show-hidden-files = Show hidden files
+ list-directories-first = List directories first
+ gallery-preview = Gallery preview
++close-preview = Close the preview
++picture-unreadable = This picture cannot be read
+ menu-settings = Settings...
+ menu-about = About COSMIC Files...
+ 
+diff --git a/src/app.rs b/src/app.rs
+index 42bf60a..d798cb2 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -3286,8 +3286,7 @@ impl Application for App {
+         if let Some(tab) = self.tab_model.data_mut::<Tab>(entity)
+             && tab.gallery
+         {
+-            tab.gallery = false;
+-            return Task::none();
++            return self.update(Message::TabMessage(Some(entity), tab::Message::Gallery(false)));
+         }
+ 
+         // Close menus and context panes in order per message
+@@ -6091,16 +6090,6 @@ impl Application for App {
+     }
+ 
+     fn dialog(&self) -> Option<Element<'_, Message>> {
+-        //TODO: should gallery view just be a dialog?
+-        let entity = self.tab_model.active();
+-        if let Some(tab) = self.tab_model.data::<Tab>(entity)
+-            && tab.gallery
+-        {
+-            return Some(
+-                tab.gallery_view()
+-                    .map(move |x| Message::TabMessage(Some(entity), x)),
+-            );
+-        }
+         let dialog_page = self.dialog_pages.front()?;
+ 
+         let cosmic_theme::Spacing {
+diff --git a/src/dialog.rs b/src/dialog.rs
+index d2b7b14..8b6a63d 100644
+--- a/src/dialog.rs
++++ b/src/dialog.rs
+@@ -1104,22 +1104,6 @@ impl Application for App {
+     fn dialog(&self) -> Option<Element<'_, Message>> {
+         let cosmic_theme::Spacing { space_xxs, .. } = theme::spacing();
+ 
+-        //TODO: should gallery view just be a dialog?
+-        if self.tab.gallery {
+-            return Some(
+-                widget::column::with_children([
+-                    self.tab.gallery_view().map(Message::TabMessage),
+-                    // Draw button row as part of the overlay
+-                    widget::container(self.button_view())
+-                        .width(Length::Fill)
+-                        .padding(space_xxs)
+-                        .class(theme::Container::WindowBackground)
+-                        .into(),
+-                ])
+-                .into(),
+-            );
+-        }
+-
+         let dialog_page = self.dialog_pages.front()?;
+ 
+         let dialog = match dialog_page {
+@@ -1300,8 +1284,7 @@ impl Application for App {
+     fn on_escape(&mut self) -> Task<Message> {
+         if self.tab.gallery {
+             // Close gallery if open
+-            self.tab.gallery = false;
+-            return Task::none();
++            return self.update(Message::TabMessage(tab::Message::Gallery(false)));
+         }
+ 
+         if self.tab.edit_location.is_some() {
+diff --git a/src/item/thumbnail.rs b/src/item/thumbnail.rs
+index 5a4a56b..ba07eba 100644
+--- a/src/item/thumbnail.rs
++++ b/src/item/thumbnail.rs
+@@ -54,6 +54,12 @@ impl ItemThumbnail {
+             ThumbnailCacher::new(path, ThumbnailSize::from_pixel_size(thumbnail_size));
+         match thumbnail_cacher.as_ref() {
+             Ok(cache) => match cache.get_cached_thumbnail() {
++                CachedThumbnail::Valid((thumbnail_path, size))
++                    if mime.type_() == mime::IMAGE
++                        && crate::picture::is_sideways_thumbnail(path, &thumbnail_path) =>
++                {
++                    thumbnail_size = size.map_or(thumbnail_size, |size| size.pixel_size());
++                }
+                 CachedThumbnail::Valid((thumbnail_path, size)) => {
+                     // Check original image dimensions even when loading cached thumbnail
+                     // This prevents trying to load huge images in preview mode
+@@ -144,24 +150,11 @@ impl ItemThumbnail {
+             }
+ 
+             tried_supported_file = true;
+-            let dyn_img = match image::ImageReader::open(path)
+-                .and_then(image::ImageReader::with_guessed_format)
+-            {
+-                Ok(mut reader) => {
+-                    let mut limits = image::Limits::default();
+-                    let max_ram = max_mem * 1000 * 1000 / jobs as u64;
+-                    limits.max_alloc = Some(max_ram);
+-                    reader.limits(limits);
+-                    match reader.decode() {
+-                        Ok(reader) => Some(reader),
+-                        Err(err) => {
+-                            log::warn!("failed to decode {}: {}", path.display(), err);
+-                            None
+-                        }
+-                    }
+-                }
++            let max_ram = max_mem * 1000 * 1000 / jobs as u64;
++            let dyn_img = match crate::picture::decode(path, max_ram) {
++                Ok(image) => Some(image),
+                 Err(err) => {
+-                    log::warn!("failed to read {}: {}", path.display(), err);
++                    log::warn!("failed to decode {}: {}", path.display(), err);
+                     None
+                 }
+             };
+diff --git a/src/large_image.rs b/src/large_image.rs
+index 1d78bc5..b7b26ed 100644
+--- a/src/large_image.rs
++++ b/src/large_image.rs
+@@ -1,7 +1,7 @@
+ use cosmic::widget;
+-use image::ImageReader;
+ use std::collections::{HashMap, HashSet};
+ use std::path::{Path, PathBuf};
++use std::sync::{Arc, Mutex};
+ 
+ /// Bytes per pixel in RGBA format (Red, Green, Blue, Alpha = 4 bytes)
+ pub const RGBA_BYTES_PER_PIXEL: u64 = 4;
+@@ -154,31 +154,6 @@ pub fn should_use_dedicated_worker(
+     }
+ }
+ 
+-/// Get the dimensions of an image without fully decoding it
+-pub fn get_image_dimensions(path: &Path) -> Option<(u32, u32)> {
+-    match ImageReader::open(path) {
+-        Ok(reader) => match reader.into_dimensions() {
+-            Ok((width, height)) => {
+-                log::debug!(
+-                    "Image dimensions: {}x{} for {}",
+-                    width,
+-                    height,
+-                    path.display()
+-                );
+-                Some((width, height))
+-            }
+-            Err(e) => {
+-                log::warn!("Failed to get dimensions for {}: {}", path.display(), e);
+-                None
+-            }
+-        },
+-        Err(e) => {
+-            log::warn!("Failed to open image reader for {}: {}", path.display(), e);
+-            None
+-        }
+-    }
+-}
+-
+ /// Calculate the memory required to decode an image in bytes.
+ /// Returns None if the calculation overflows.
+ fn calculate_image_memory(width: u32, height: u32) -> Option<u64> {
+@@ -254,98 +229,44 @@ pub fn check_memory_available(width: u32, height: u32) -> (bool, Option<String>)
+     check_ram_available(width, height)
+ }
+ 
+-/// Decode a large image asynchronously in a blocking thread pool.
+-///
+-/// This function is used for gallery mode where full-resolution images need to be loaded.
+-/// It uses the full memory budget (GALLERY_MEMORY_LIMIT_MB) since only one image
+-/// decodes at a time in gallery mode.
++/// Pictures decoded at the same time.
++static DECODE_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
++
++/// Decodes a picture for the preview in the background, no larger than `target_dimensions`. Gives nothing
++/// when that fails, or when the user has moved on before it started.
+ pub async fn decode_large_image(
+     path: PathBuf,
+     target_dimensions: Option<(u32, u32)>,
+-) -> Option<(PathBuf, u32, u32, Vec<u8>)> {
+-    // Decode image in blocking thread pool (CPU-intensive work should not block)
++    wanted: Wanted,
++) -> Option<(u32, u32, Vec<u8>)> {
++    let _permit = DECODE_SEMAPHORE.acquire().await.ok()?;
++    if !wanted.lock().unwrap().contains(&path) {
++        return None;
++    }
+     tokio::task::spawn_blocking(move || {
+-        log::info!("Starting async decode of {}", path.display());
+-
+-        // Use ImageReader with explicit memory limits to avoid "Memory limit exceeded" errors
+-        // Gallery mode uses the full memory budget since only one image decodes at a time
+-        match image::ImageReader::open(&path) {
+-            Ok(reader) => {
+-                match reader.with_guessed_format() {
+-                    Ok(mut reader) => {
+-                        // Note: image crate uses decimal MB (1000^2), not binary MB (1024^2)
+-                        let mut limits = image::Limits::default();
+-                        limits.max_alloc = Some(GALLERY_MEMORY_LIMIT_MB * DECIMAL_MB_TO_BYTES);
+-                        reader.limits(limits);
+-
+-                        match reader.decode() {
+-                            Ok(img) => {
+-                                let rgba = img.into_rgba8();
+-                                let orig_width = rgba.width();
+-                                let orig_height = rgba.height();
+-
+-                                // Resize if target dimensions provided
+-                                let (final_img, width, height) = if let Some((target_w, target_h)) = target_dimensions {
+-                                    log::info!(
+-                                        "Resizing {}x{} -> {}x{} for memory optimization: {}",
+-                                        orig_width, orig_height, target_w, target_h,
+-                                        path.display()
+-                                    );
+-
+-                                    // Use Lanczos3 for high-quality downsampling
+-                                    let resized = image::imageops::resize(
+-                                        &rgba,
+-                                        target_w,
+-                                        target_h,
+-                                        image::imageops::FilterType::Lanczos3,
+-                                    );
+-
+-                                    let resized_w = resized.width();
+-                                    let resized_h = resized.height();
+-
+-                                    log::info!(
+-                                        "Resize complete: {}x{} image now uses ~{} MB instead of ~{} MB",
+-                                        resized_w, resized_h,
+-                                        (resized_w as u64 * resized_h as u64 * 4) / MB_TO_BYTES,
+-                                        (orig_width as u64 * orig_height as u64 * 4) / MB_TO_BYTES
+-                                    );
+-
+-                                    (resized, resized_w, resized_h)
+-                                } else {
+-                                    log::info!(
+-                                        "Decoded {}x{} image at full resolution: {}",
+-                                        orig_width, orig_height,
+-                                        path.display()
+-                                    );
+-                                    (rgba, orig_width, orig_height)
+-                                };
+-
+-                                let pixels = final_img.into_raw();
+-                                Some((path, width, height, pixels))
+-                            }
+-                            Err(e) => {
+-                                log::warn!("Failed to decode {}: {}", path.display(), e);
+-                                None
+-                            }
+-                        }
+-                    }
+-                    Err(e) => {
+-                        log::warn!("Failed to guess format for {}: {}", path.display(), e);
+-                        None
+-                    }
+-                }
+-            }
+-            Err(e) => {
+-                log::warn!("Failed to open {}: {}", path.display(), e);
+-                None
+-            }
+-        }
++        let image = crate::picture::decode(&path, GALLERY_MEMORY_LIMIT_MB * DECIMAL_MB_TO_BYTES)
++            .inspect_err(|err| log::warn!("failed to decode {}: {}", path.display(), err))
++            .ok()?
++            .into_rgba8();
++        let image = match target_dimensions {
++            Some((width, height)) => image::imageops::resize(
++                &image,
++                width,
++                height,
++                image::imageops::FilterType::CatmullRom,
++            ),
++            None => image,
++        };
++        Some((image.width(), image.height(), image.into_raw()))
+     })
+     .await
+     .ok()
+     .flatten()
+ }
+ 
++/// The pictures the preview needs now: the current one and its neighbours.
++pub type Wanted = Arc<Mutex<Vec<PathBuf>>>;
++
+ /// Manages state and operations for large image decoding in gallery mode
+ #[derive(Debug, Default)]
+ pub struct LargeImageManager {
+@@ -361,6 +282,9 @@ pub struct LargeImageManager {
+     /// When a new decode is started for the same path, the generation is incremented.
+     /// Only decodes matching the current generation are accepted when they complete.
+     decode_generations: HashMap<PathBuf, u64>,
++    /// Size of each upright picture
++    dimensions: HashMap<PathBuf, (u32, u32)>,
++    wanted: Wanted,
+ }
+ 
+ impl LargeImageManager {
+@@ -368,6 +292,37 @@ impl LargeImageManager {
+         Self::default()
+     }
+ 
++    /// Frees every picture except these. Returns false when they are the ones it already has.
++    pub fn keep(&mut self, paths: Vec<PathBuf>) -> bool {
++        let mut wanted = self.wanted.lock().unwrap();
++        if *wanted == paths {
++            return false;
++        }
++        self.decoding_images.retain(|path| paths.contains(path));
++        self.decoded_images.retain(|path, _| paths.contains(path));
++        self.decoded_display_sizes.retain(|path, _| paths.contains(path));
++        self.decode_errors.retain(|path, _| paths.contains(path));
++        self.dimensions.retain(|path, _| paths.contains(path));
++        *wanted = paths;
++        true
++    }
++
++    pub fn wanted(&self) -> Wanted {
++        self.wanted.clone()
++    }
++
++    /// Size of the upright picture, once it was asked for.
++    pub fn dimensions(&self, path: &Path) -> Option<(u32, u32)> {
++        self.dimensions.get(path).copied()
++    }
++
++    /// A decode ended without a picture.
++    pub fn decode_failed(&mut self, path: &Path, generation: u64) {
++        if self.is_decoding(path) && self.decode_generations.get(path) == Some(&generation) {
++            self.store_error(path.to_path_buf(), crate::fl!("picture-unreadable"));
++        }
++    }
++
+     pub fn is_decoding(&self, path: &Path) -> bool {
+         self.decoding_images.contains(path)
+     }
+@@ -389,6 +344,11 @@ impl LargeImageManager {
+         display_size: Option<(u32, u32)>,
+         generation: u64,
+     ) -> bool {
++        // The user has moved on
++        if !self.is_decoding(&path) {
++            return false;
++        }
++
+         // Check if this decode is still current (not superseded by a newer one)
+         if let Some(&current_gen) = self.decode_generations.get(&path)
+             && generation != current_gen
+@@ -514,10 +474,11 @@ impl LargeImageManager {
+             return (false, None, generation);
+         }
+ 
+-        let Some((width, height)) = get_image_dimensions(path) else {
+-            self.store_error(path.clone(), "Failed to read image dimensions".to_string());
++        // The thumbnail has to do for a picture that only an external thumbnailer can read
++        let Ok((width, height, _)) = crate::picture::dimensions(path) else {
+             return (false, None, 0);
+         };
++        self.dimensions.insert(path.clone(), (width, height));
+ 
+         let target_dimensions = if let Some((display_w, display_h)) = display_dimensions {
+             calculate_target_dimensions(width, height, display_w, display_h)
+diff --git a/src/lib.rs b/src/lib.rs
+index d526de1..fcd06e9 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -36,6 +36,7 @@ mod mounter;
+ mod mouse_area;
+ pub mod operation;
+ mod operation_list;
++mod picture;
+ pub mod scan;
+ mod sevenzip;
+ mod spawn_detached;
+diff --git a/src/load_image.rs b/src/load_image.rs
+index 88ceb1b..f17fc59 100644
+--- a/src/load_image.rs
++++ b/src/load_image.rs
+@@ -42,6 +42,16 @@ where
+             content: cosmic::widget::Image::new(handle).into(),
+         }
+     }
++
++    /// Fits the image into the space it gets, at its own proportions.
++    pub(crate) fn fill(mut self) -> Self {
++        self.content = cosmic::widget::Image::new(self.handle.clone())
++            .width(Length::Fill)
++            .height(Length::Fill)
++            .content_fit(cosmic::iced::ContentFit::Contain)
++            .into();
++        self
++    }
+ }
+ 
+ impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer>
+diff --git a/src/picture.rs b/src/picture.rs
+new file mode 100644
+index 0000000..0ddc33f
+--- /dev/null
++++ b/src/picture.rs
+@@ -0,0 +1,110 @@
++//! Reading pictures the right way up. Cameras and phones store a portrait picture sideways and note in the
++//! file how to turn it.
++
++use image::metadata::Orientation;
++use image::{DynamicImage, ImageDecoder, ImageReader, ImageResult, Limits};
++use std::path::Path;
++
++fn orientation(decoder: &mut impl ImageDecoder) -> Orientation {
++    decoder.orientation().unwrap_or(Orientation::NoTransforms)
++}
++
++fn turns_sideways(orientation: Orientation) -> bool {
++    matches!(
++        orientation,
++        Orientation::Rotate90
++            | Orientation::Rotate270
++            | Orientation::Rotate90FlipH
++            | Orientation::Rotate270FlipH
++    )
++}
++
++/// Decodes a picture and turns it upright. `max_alloc` is in bytes.
++pub fn decode(path: &Path, max_alloc: u64) -> ImageResult<DynamicImage> {
++    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
++    let mut limits = Limits::default();
++    limits.max_alloc = Some(max_alloc);
++    reader.limits(limits);
++    let mut decoder = reader.into_decoder()?;
++    let orientation = orientation(&mut decoder);
++    let mut image = DynamicImage::from_decoder(decoder)?;
++    image.apply_orientation(orientation);
++    Ok(image)
++}
++
++/// Width and height of the upright picture, and whether the file stores it sideways.
++pub fn dimensions(path: &Path) -> ImageResult<(u32, u32, bool)> {
++    let mut decoder = ImageReader::open(path)?
++        .with_guessed_format()?
++        .into_decoder()?;
++    let (width, height) = decoder.dimensions();
++    Ok(if turns_sideways(orientation(&mut decoder)) {
++        (height, width, true)
++    } else {
++        (width, height, false)
++    })
++}
++
++/// Whether a saved thumbnail of a picture lies on its side: older versions did not turn pictures.
++pub fn is_sideways_thumbnail(path: &Path, thumbnail: &Path) -> bool {
++    let Ok((width, height, true)) = dimensions(path) else {
++        return false;
++    };
++    image::image_dimensions(thumbnail).is_ok_and(|(thumb_width, thumb_height)| {
++        (width > height && thumb_width < thumb_height)
++            || (width < height && thumb_width > thumb_height)
++    })
++}
++
++#[cfg(test)]
++pub mod tests {
++    use super::*;
++    use std::fs;
++
++    /// A 40x20 JPEG, red on the left and blue on the right, with a note to turn it by 90 degrees.
++    pub fn write_sideways_jpeg(path: &Path) {
++        let image = image::RgbImage::from_fn(40, 20, |x, _| {
++            image::Rgb(if x < 20 { [255, 0, 0] } else { [0, 0, 255] })
++        });
++        let mut jpeg = std::io::Cursor::new(Vec::new());
++        image.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
++        let jpeg = jpeg.into_inner();
++        let mut exif =
++            b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
++        let mut file = jpeg[..2].to_vec();
++        file.extend([0xFF, 0xE1]);
++        file.extend((exif.len() as u16 + 2).to_be_bytes());
++        file.append(&mut exif);
++        file.extend(&jpeg[2..]);
++        fs::write(path, file).unwrap();
++    }
++
++    #[test]
++    fn pictures_are_turned_upright() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("a.jpg");
++        write_sideways_jpeg(&path);
++
++        assert_eq!(dimensions(&path).unwrap(), (20, 40, true));
++        let image = decode(&path, 1_000_000).unwrap().into_rgb8();
++        assert_eq!(image.dimensions(), (20, 40));
++        // Turned clockwise: the left side is at the top now
++        assert!(image.get_pixel(10, 5).0[0] > 200 && image.get_pixel(10, 35).0[2] > 200);
++    }
++
++    #[test]
++    fn finds_old_thumbnails_that_lie_on_their_side() {
++        let dir = tempfile::tempdir().unwrap();
++        let (path, thumb) = (dir.path().join("a.jpg"), dir.path().join("t.png"));
++        write_sideways_jpeg(&path);
++        image::RgbImage::new(40, 20).save(&thumb).unwrap();
++        assert!(is_sideways_thumbnail(&path, &thumb));
++        image::RgbImage::new(20, 40).save(&thumb).unwrap();
++        assert!(!is_sideways_thumbnail(&path, &thumb));
++        // A picture without the note keeps its thumbnail
++        image::RgbImage::new(40, 20)
++            .save(dir.path().join("b.png"))
++            .unwrap();
++        assert!(!is_sideways_thumbnail(&dir.path().join("b.png"), &thumb));
++    }
++}
+diff --git a/src/tab.rs b/src/tab.rs
+index 61f32ed..779248c 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -1,4 +1,6 @@
+ #[cfg(feature = "desktop")]
++mod gallery;
++
+ use cosmic::desktop::fde::{DesktopEntry, get_languages_from_env};
+ use cosmic::iced::advanced::graphics;
+ use cosmic::iced::advanced::text::{self, Paragraph};
+@@ -27,7 +29,7 @@ use sha2::{Digest, Sha256};
+ use std::borrow::Cow;
+ use std::cell::Cell;
+ use std::cmp::Ordering;
+-use std::collections::{BTreeMap, BTreeSet, HashMap};
++use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+ use std::error::Error;
+ use std::fmt;
+ use std::fs::{self, File};
+@@ -53,7 +55,7 @@ use crate::item::{
+     folder_name, item_from_path, item_from_search_item,
+ };
+ use crate::large_image::{
+-    LargeImageManager, decode_large_image, should_use_dedicated_worker, should_use_tiling,
++    LargeImageManager, decode_large_image, should_use_dedicated_worker,
+ };
+ use crate::localize::LANGUAGE_SORTER;
+ use crate::location::{EditLocation, Location, SearchLocation};
+@@ -434,6 +436,8 @@ pub enum Message {
+     Checksums(PathBuf, ChecksumState),
+     CalculateChecksums(PathBuf),
+     CopyChecksum(String),
++    ImageNotDecoded(PathBuf, u64),
++    GallerySelect(usize),
+     ImageDecoded(PathBuf, u32, u32, Vec<u8>, Option<(u32, u32)>, u64), // path, width, height, pixels, display_size, generation
+ }
+ 
+@@ -704,7 +708,11 @@ impl Tab {
+                 item.state.selected = true;
+             }
+         }
++        let preview = self.gallery.then(|| self.preview_order());
+         self.items_opt = Some(items);
++        if let Some(locations) = preview {
++            self.follow_preview(&locations);
++        }
+         if let Some(i) = highlighted
+             .zip(self.items_opt.as_mut())
+             .and_then(|(h, items)| items.get_mut(h))
+@@ -713,6 +721,40 @@ impl Tab {
+         }
+     }
+ 
++    /// What the preview shows now, then what it can go to when that is gone: the next ones, then the
++    /// previous ones.
++    fn preview_order(&self) -> Vec<Location> {
++        let mut items = self.gallery_items();
++        let current = items
++            .iter()
++            .position(|(index, _)| Some(*index) == self.select_focus)
++            .unwrap_or(0);
++        let before = items.drain(..current).rev().collect::<Vec<_>>();
++        items
++            .into_iter()
++            .chain(before)
++            .filter_map(|(_, item)| item.location_opt.clone())
++            .collect()
++    }
++
++    /// Keeps the preview on its picture after the files were read again.
++    fn follow_preview(&mut self, locations: &[Location]) {
++        let items = self.items_opt.as_deref_mut().unwrap_or_default();
++        let found = locations.iter().find_map(|location| {
++            items
++                .iter()
++                .position(|item| item.location_opt.as_ref() == Some(location))
++        });
++        self.select_focus = found;
++        self.select_range = found.map(|index| (index, index));
++        self.gallery = found.is_some();
++        if let Some(index) = found
++            && !items[index].state.selected
++        {
++            items[index].state.selected = true;
++        }
++    }
++
+     pub fn cut_selected(&mut self) {
+         if let Some(ref mut items) = self.items_opt {
+             for item in items.iter_mut() {
+@@ -1112,75 +1154,87 @@ impl Tab {
+         last
+     }
+ 
+-    fn trigger_async_decode(&mut self) -> Vec<Command> {
+-        // Only trigger decode in gallery mode for the currently selected image
+-        if !self.gallery {
+-            return Vec::new();
+-        }
+-
+-        let Some(index) = self.select_focus else {
+-            return Vec::new();
+-        };
+-
+-        let Some(items) = &self.items_opt else {
+-            return Vec::new();
+-        };
+-
+-        let Some(item) = items.get(index) else {
+-            return Vec::new();
+-        };
++    /// Pictures and texts the preview goes through, in the order of the folder.
++    fn gallery_items(&self) -> Vec<(usize, &Item)> {
++        let mut items = self.column_sort().unwrap_or_default();
++        items.retain(|(_, item)| item.can_gallery() && item.state.pos_opt.get().is_some());
++        items
++    }
+ 
+-        let Some(ItemThumbnail::Image(_, original_dims)) = &item.thumbnail_opt else {
+-            return Vec::new();
+-        };
++    /// The items the strip of the preview shows: the current one in the middle, where possible.
++    fn strip_items(&self) -> (Vec<(usize, &Item)>, Option<usize>, usize) {
++        let mut items = self.gallery_items();
++        let total = items.len();
++        let current = items
++            .iter()
++            .position(|(index, _)| Some(*index) == self.select_focus);
++        let width = self.size_opt.get().map_or(0.0, |size| size.width) as usize;
++        let range = gallery::strip_range(width, total, current.unwrap_or(0));
++        items.truncate(range.end);
++        items.drain(..range.start);
++        (items, current, total)
++    }
+ 
+-        if let Some((w, h)) = original_dims
+-            && !should_use_tiling(*w, *h)
+-        {
+-            return Vec::new();
++    /// Loads the current picture of the preview and its neighbours, and frees all others.
++    fn load_pictures(&mut self) -> Vec<Command> {
++        let mut paths = Vec::new();
++        if self.gallery {
++            let items = self.gallery_items();
++            if let Some(current) = items
++                .iter()
++                .position(|(index, _)| Some(*index) == self.select_focus)
++            {
++                // The current one first
++                for i in [Some(current), current.checked_add(1), current.checked_sub(1)] {
++                    if let Some((_, item)) = i.and_then(|i| items.get(i))
++                        && item.mime.type_() == mime::IMAGE
++                        && item.mime.subtype() != mime::SVG
++                        && let Some(path) = item.path_opt()
++                    {
++                        paths.push(path.clone());
++                    }
++                }
++            }
+         }
+-
+-        let Some(path) = item.path_opt() else {
++        if !self.large_image_manager.keep(paths.clone()) {
+             return Vec::new();
+-        };
+-
+-        // Clone path to avoid borrow checker issues
+-        let path = path.to_path_buf();
++        }
++        self.decode_pictures(paths)
++    }
+ 
+-        // Get display size for adaptive resolution
++    fn decode_pictures(&mut self, paths: Vec<PathBuf>) -> Vec<Command> {
+         let display_dimensions = self
+             .size_opt
+             .get()
+             .map(|size| (size.width as u32, size.height as u32));
+-
+-        // Try to decode the image using LargeImageManager with adaptive resolution
+-        let (should_decode, target_dimensions, generation) = self
+-            .large_image_manager
+-            .try_decode(&path, display_dimensions);
+-        if should_decode {
+-            vec![Command::Iced(
++        let mut commands = Vec::new();
++        for path in paths {
++            let (should_decode, target_dimensions, generation) = self
++                .large_image_manager
++                .try_decode(&path, display_dimensions);
++            if !should_decode {
++                continue;
++            }
++            let wanted = self.large_image_manager.wanted();
++            commands.push(Command::Iced(
+                 cosmic::iced::Task::perform(
+-                    decode_large_image(path, target_dimensions),
+-                    move |result| {
+-                        result
+-                            .map(|(path, width, height, pixels)| {
+-                                Message::ImageDecoded(
+-                                    path,
+-                                    width,
+-                                    height,
+-                                    pixels,
+-                                    display_dimensions,
+-                                    generation,
+-                                )
+-                            })
+-                            .unwrap_or_else(|| Message::AutoScroll(None))
++                    decode_large_image(path.clone(), target_dimensions, wanted),
++                    move |result| match result {
++                        Some((width, height, pixels)) => Message::ImageDecoded(
++                            path.clone(),
++                            width,
++                            height,
++                            pixels,
++                            display_dimensions,
++                            generation,
++                        ),
++                        None => Message::ImageNotDecoded(path.clone(), generation),
+                     },
+                 )
+                 .into(),
+-            )]
+-        } else {
+-            Vec::new()
++            ));
+         }
++        commands
+     }
+ 
+     pub fn change_location(&mut self, location: &Location, history_i_opt: Option<usize>) {
+@@ -1190,6 +1244,8 @@ impl Tab {
+         self.edit_location = None;
+         self.items_opt = None;
+         self.is_photos = false;
++        self.gallery = false;
++        self.large_image_manager.keep(Vec::new());
+         //TODO: remember scroll by location?
+         self.scroll_opt = None;
+         self.select_focus = None;
+@@ -1637,9 +1693,26 @@ impl Tab {
+             }
+             Message::Gallery(gallery) => {
+                 self.gallery = gallery;
+-
+-                if gallery {
+-                    commands.extend(self.trigger_async_decode());
++            }
++            Message::GallerySelect(index) => {
++                if let Some((row, col)) = self
++                    .items_opt
++                    .as_ref()
++                    .and_then(|items| items.get(index)?.state.pos_opt.get())
++                {
++                    self.select_position(row, col, false);
++                }
++                if let Some(offset) = self.select_focus_scroll() {
++                    commands.push(Command::Iced(
++                        scrollable::scroll_to(
++                            self.scrollable_id.clone(),
++                            AbsoluteOffset {
++                                x: Some(offset.x),
++                                y: Some(offset.y),
++                            },
++                        )
++                        .into(),
++                    ));
+                 }
+             }
+             Message::GalleryPrevious | Message::GalleryNext => {
+@@ -1668,8 +1741,6 @@ impl Tab {
+                 if let Some((row, col)) = pos_opt {
+                     // Should mod_shift be available?
+                     self.select_position(row, col, mod_shift);
+-
+-                    commands.extend(self.trigger_async_decode());
+                 }
+                 if let Some(offset) = self.select_focus_scroll() {
+                     commands.push(Command::Iced(
+@@ -1689,15 +1760,21 @@ impl Tab {
+             }
+             Message::GalleryToggle => {
+                 if let Some(indices) = self.column_sort() {
+-                    for (_, item) in &indices {
+-                        if item.state.selected && item.can_gallery() {
+-                            self.gallery = !self.gallery;
+-
+-                            if self.gallery {
+-                                commands.extend(self.trigger_async_decode());
+-                            }
+-                            break;
+-                        }
++                    let focus = self.select_focus;
++                    let mut items = indices
++                        .iter()
++                        .filter(|(_, item)| item.state.selected && item.can_gallery());
++                    // The one the user was on, if several are selected
++                    let first = items.clone().map(|(index, _)| *index).next();
++                    if let Some(index) = items
++                        .find(|(index, _)| Some(*index) == focus)
++                        .map(|(index, _)| *index)
++                        .or(first)
++                    {
++                        self.select_focus = Some(index);
++                        self.gallery = !self.gallery;
++                    } else {
++                        self.gallery = false;
+                     }
+                 }
+             }
+@@ -2171,6 +2248,10 @@ impl Tab {
+                 }
+             }
+             Message::Resize(viewport) => {
++                if self.gallery {
++                    let paths = self.large_image_manager.wanted().lock().unwrap().clone();
++                    commands.extend(self.decode_pictures(paths));
++                }
+                 // Scroll to ensure focused item still in view
+                 if self.viewport_opt.map(|v| v.size()) != Some(viewport.size())
+                     && let Some(offset) = self.select_focus_scroll()
+@@ -2410,6 +2491,9 @@ impl Tab {
+                     }
+                 }
+             }
++            Message::ImageNotDecoded(path, generation) => {
++                self.large_image_manager.decode_failed(&path, generation);
++            }
+             Message::ImageDecoded(path, width, height, pixels, display_size, generation) => {
+                 // Create handle from pre-decoded RGBA data (fast!)
+                 let handle = widget::image::Handle::from_rgba(width, height, pixels);
+@@ -2646,6 +2730,7 @@ impl Tab {
+             }
+         }
+ 
++        commands.extend(self.load_pictures());
+         commands
+     }
+ 
+@@ -2816,174 +2901,6 @@ impl Tab {
+         container.into()
+     }
+ 
+-    pub fn gallery_view(&self) -> Element<'_, Message> {
+-        let cosmic_theme::Spacing {
+-            space_xxs,
+-            space_xs,
+-            space_m,
+-            ..
+-        } = theme::spacing();
+-
+-        //TODO: display error messages when image not found?
+-        let mut name_opt = None;
+-        let mut element_opt: Option<Element<Message>> = None;
+-        if let Some(index) = self.select_focus
+-            && let Some(items) = &self.items_opt
+-            && let Some(item) = items.get(index)
+-        {
+-            name_opt = Some(widget::text::heading(&item.display_name));
+-            match item
+-                .thumbnail_opt
+-                .as_ref()
+-                .unwrap_or(&ItemThumbnail::NotImage)
+-            {
+-                ItemThumbnail::NotImage => {}
+-                ItemThumbnail::Image(handle, original_dims) => {
+-                    // Determine which image to show based on async decode state
+-                    let mut is_loading = false;
+-                    let mut error_msg_opt = None;
+-                    let image_handle = if let Some(path) = item.path_opt() {
+-                        if let Some(error_msg) = self.large_image_manager.get_error(path) {
+-                            error_msg_opt = Some(error_msg.clone());
+-                            handle.clone()
+-                        } else if self.large_image_manager.is_decoding(path) {
+-                            // Currently decoding (initial or re-decode) --> show cached/thumbnail with loading indicator
+-                            is_loading = true;
+-                            // Use decoded handle if available (re-decode), otherwise thumbnail (initial decode)
+-                            self.large_image_manager
+-                                .get_decoded(path)
+-                                .cloned()
+-                                .unwrap_or_else(|| handle.clone())
+-                        } else if let Some(decoded_handle) =
+-                            self.large_image_manager.get_decoded(path)
+-                        {
+-                            // Decoded and not currently decoding --> use it
+-                            decoded_handle.clone()
+-                        } else if let Some((w, h)) = original_dims {
+-                            // Check if image needs tiling
+-                            if should_use_tiling(*w, *h) {
+-                                // Large image --> show thumbnail only
+-                                handle.clone()
+-                            } else {
+-                                // Normal-sized image --> load full resolution directly
+-                                widget::image::Handle::from_path(path)
+-                            }
+-                        } else {
+-                            // No dimensions available --> show thumbnail
+-                            handle.clone()
+-                        }
+-                    } else {
+-                        handle.clone()
+-                    };
+-
+-                    let content: cosmic::Element<'_, Message> =
+-                        if let Some(error_msg) = error_msg_opt {
+-                            widget::column::with_capacity(2)
+-                                .push(widget::image(image_handle))
+-                                .push(widget::text(format!("⚠ {}", error_msg)).size(13))
+-                                .padding(space_xs)
+-                                .align_x(cosmic::iced::Alignment::Center)
+-                                .into()
+-                        } else if is_loading {
+-                            widget::column::with_capacity(2)
+-                                .push(widget::image(image_handle))
+-                                .push(widget::text("Loading higher resolution...").size(14))
+-                                .padding(space_xs)
+-                                .align_x(cosmic::iced::Alignment::Center)
+-                                .into()
+-                        } else {
+-                            //TODO: use widget::image::viewer, when its zoom can be reset
+-                            crate::load_image::loaded_image(image_handle).into()
+-                        };
+-
+-                    element_opt = Some(widget::container(content).center(Length::Fill).into());
+-                }
+-                ItemThumbnail::Svg(handle) => {
+-                    element_opt = Some(
+-                        widget::svg(handle.clone())
+-                            .width(Length::Fill)
+-                            .height(Length::Fill)
+-                            .into(),
+-                    );
+-                }
+-                ItemThumbnail::Text(text) => {
+-                    element_opt = Some(
+-                        widget::container(
+-                            widget::text_editor::text_editor(text)
+-                                .padding(space_xxs)
+-                                .style(text_editor_class),
+-                        )
+-                        .center(Length::Fill)
+-                        .into(),
+-                    );
+-                }
+-            }
+-        }
+-
+-        let mut column = widget::column::with_capacity(2);
+-        column = column.push(widget::space::vertical().height(Length::Fixed(space_m.into())));
+-        {
+-            let mut row = widget::row::with_capacity(5).align_y(Alignment::Center);
+-            row = row.push(widget::space::horizontal());
+-            if let Some(name) = name_opt {
+-                row = row.push(name);
+-            }
+-            row = row.push(widget::space::horizontal());
+-            row = row.push(
+-                widget::button::icon(widget::icon::from_name("window-close-symbolic"))
+-                    .class(theme::Button::Standard)
+-                    .on_press(Message::Gallery(false)),
+-            );
+-            row = row.push(widget::space::horizontal().width(Length::Fixed(space_m.into())));
+-            // This mouse area provides window drag while the header bar is hidden
+-            let mouse_area = mouse_area::MouseArea::new(row)
+-                .on_press(|_| Message::WindowDrag)
+-                .on_double_click(|_| Message::WindowToggleMaximize);
+-            column = column.push(mouse_area);
+-        }
+-        {
+-            let mut row = widget::row::with_capacity(7).align_y(Alignment::Center);
+-            row = row.push(widget::space::horizontal().width(Length::Fixed(space_m.into())));
+-            row = row.push(
+-                widget::button::icon(widget::icon::from_name("go-previous-symbolic"))
+-                    .padding(space_xs)
+-                    .class(theme::Button::Standard)
+-                    .on_press(Message::GalleryPrevious),
+-            );
+-            row = row.push(widget::space::horizontal().width(Length::Fixed(space_xxs.into())));
+-            if let Some(element) = element_opt {
+-                row = row.push(element);
+-            } else {
+-                //TODO: what to do when no image?
+-                row = row.push(space::horizontal().width(Length::Fill));
+-                row = row.push(space::vertical().height(Length::Fill));
+-            }
+-            row = row.push(widget::space::horizontal().width(Length::Fixed(space_xxs.into())));
+-            row = row.push(
+-                widget::button::icon(widget::icon::from_name("go-next-symbolic"))
+-                    .padding(space_xs)
+-                    .class(theme::Button::Standard)
+-                    .on_press(Message::GalleryNext),
+-            );
+-            row = row.push(widget::space::horizontal().width(Length::Fixed(space_m.into())));
+-            column = column.push(row);
+-        }
+-
+-        widget::container(column)
+-            .width(Length::Fill)
+-            .height(Length::Fill)
+-            .style(|theme| {
+-                let cosmic = theme.cosmic();
+-                let mut bg = cosmic.bg_color();
+-                bg.alpha = 0.75;
+-                widget::container::Style {
+-                    background: Some(Color::from(bg).into()),
+-                    ..Default::default()
+-                }
+-            })
+-            .into()
+-    }
+-
+     pub fn location_view(&self) -> Element<'_, Message> {
+         //TODO: responsiveness is done in a hacky way, potentially move this to a custom widget?
+         fn text_width<'a>(
+@@ -4260,7 +4177,7 @@ impl Tab {
+         if let Some(location_view) = location_view_opt {
+             tab_column = tab_column.push(location_view);
+         }
+-        tab_column = tab_column.push(context_menu);
++        tab_column = tab_column.push(self.with_gallery(context_menu.into()));
+         match &self.location {
+             Location::Trash | Location::Search(SearchLocation::Trash, ..) => {
+                 if let Some(items) = self.items_opt()
+@@ -4727,7 +4644,13 @@ impl Tab {
+                 ));
+             }
+ 
+-            for item in items {
++            let strip: HashSet<usize> = if self.gallery {
++                let (items, ..) = self.strip_items();
++                items.into_iter().map(|(index, _)| index).collect()
++            } else {
++                HashSet::new()
++            };
++            for (index, item) in items.iter().enumerate() {
+                 if item.thumbnail_opt.is_some() {
+                     // Skip items that already have a mime type and thumbnail
+                     continue;
+@@ -4735,7 +4658,7 @@ impl Tab {
+ 
+                 match item.state.rect_opt.get() {
+                     Some(rect) => {
+-                        if !rect.intersects(&visible_rect) {
++                        if !rect.intersects(&visible_rect) && !strip.contains(&index) {
+                             // Skip items that are not visible
+                             continue;
+                         }
+diff --git a/src/tab/gallery.rs b/src/tab/gallery.rs
+new file mode 100644
+index 0000000..536f251
+--- /dev/null
++++ b/src/tab/gallery.rs
+@@ -0,0 +1,217 @@
++//! The preview inside a tab: the selected picture large, its neighbours in a strip below.
++
++use std::ops::Range;
++
++use cosmic::iced::widget::{opaque, stack};
++use cosmic::iced::{Alignment, ContentFit, Length, mouse::ScrollDelta};
++use cosmic::{Element, cosmic_theme, theme, widget};
++
++use super::{Message, Tab, button_style, text_editor_class};
++use crate::fl;
++use crate::item::{Item, ItemThumbnail};
++use crate::mouse_area;
++
++/// Size of a picture in the strip.
++const STRIP_SIZE: u16 = 88;
++/// Space around a picture in the strip, for the mark of the current one.
++const STRIP_PADDING: u16 = 4;
++const STRIP_GAP: u16 = 4;
++
++/// The part of `total` items the strip shows: as many as fit, the current one in the middle where possible.
++pub(super) fn strip_range(width: usize, total: usize, current: usize) -> Range<usize> {
++    let item = usize::from(STRIP_SIZE + 2 * STRIP_PADDING + STRIP_GAP);
++    let count = (width / item).clamp(1, total.max(1));
++    let start = current
++        .saturating_sub(count / 2)
++        .min(total.saturating_sub(count));
++    start..(start + count).min(total)
++}
++
++/// One step for a turn of the mouse wheel.
++fn scroll_step(delta: ScrollDelta) -> Option<Message> {
++    let (x, y) = match delta {
++        ScrollDelta::Lines { x, y } => (x, y),
++        ScrollDelta::Pixels { x, y } => (x / 20.0, y / 20.0),
++    };
++    let way = if y == 0.0 { x } else { y };
++    if way.abs() < 0.5 {
++        None
++    } else if way > 0.0 {
++        Some(Message::GalleryPrevious)
++    } else {
++        Some(Message::GalleryNext)
++    }
++}
++
++impl Tab {
++    /// Puts the preview over the files, so they keep their scroll position.
++    pub(super) fn with_gallery<'a>(&'a self, files: Element<'a, Message>) -> Element<'a, Message> {
++        let mut layers = stack![files];
++        if self.gallery {
++            layers = layers.push(opaque(self.gallery_view()));
++        }
++        layers.width(Length::Fill).height(Length::Fill).into()
++    }
++
++    fn gallery_view(&self) -> Element<'_, Message> {
++        let cosmic_theme::Spacing {
++            space_xxs, space_s, ..
++        } = theme::spacing();
++
++        let (strip, current, total) = self.strip_items();
++        let item = self
++            .select_focus
++            .and_then(|index| self.items_opt.as_ref()?.get(index));
++
++        let mut header = widget::row::with_capacity(3)
++            .align_y(Alignment::Center)
++            .spacing(space_s);
++        header = header.push(
++            widget::text::heading(item.map_or("", |item| item.display_name.as_str()))
++                .wrapping(cosmic::iced::core::text::Wrapping::None)
++                .ellipsize(cosmic::iced::core::text::Ellipsize::Middle(
++                    cosmic::iced::core::text::EllipsizeHeightLimit::Lines(1),
++                ))
++                .width(Length::Fill),
++        );
++        if let Some(current) = current {
++            header = header.push(widget::text::body(format!("{} / {total}", current + 1)));
++        }
++        header = header.push(
++            widget::button::icon(widget::icon::from_name("window-close-symbolic"))
++                .tooltip(fl!("close-preview"))
++                .on_press(Message::Gallery(false)),
++        );
++
++        let step = |icon: &'static str, message, possible: bool| {
++            widget::button::icon(widget::icon::from_name(icon))
++                .padding(space_xxs)
++                .on_press_maybe(possible.then_some(message))
++        };
++        let picture = widget::row::with_children([
++            step(
++                "go-previous-symbolic",
++                Message::GalleryPrevious,
++                current.is_some_and(|current| current > 0),
++            )
++            .into(),
++            widget::container(item.and_then(|item| self.large_picture(item)))
++                .center(Length::Fill)
++                .into(),
++            step(
++                "go-next-symbolic",
++                Message::GalleryNext,
++                current.is_some_and(|current| current + 1 < total),
++            )
++            .into(),
++        ])
++        .align_y(Alignment::Center)
++        .spacing(space_xxs)
++        .height(Length::Fill);
++
++        let strip = strip.into_iter().map(|(index, item)| {
++            let thumbnail: Element<_> = match &item.thumbnail_opt {
++                Some(ItemThumbnail::Image(handle, _)) => widget::image(handle.clone())
++                    .content_fit(ContentFit::Contain)
++                    .width(Length::Fixed(STRIP_SIZE.into()))
++                    .height(Length::Fixed(STRIP_SIZE.into()))
++                    .into(),
++                _ => widget::icon::icon(item.icon_handle_grid.clone())
++                    .content_fit(ContentFit::Contain)
++                    .size(STRIP_SIZE)
++                    .into(),
++            };
++            let is_current = Some(index) == self.select_focus;
++            widget::button::custom(thumbnail)
++                .padding(STRIP_PADDING)
++                .class(button_style(
++                    is_current, false, false, is_current, false, false,
++                ))
++                .on_press(Message::GallerySelect(index))
++                .into()
++        });
++        let strip = widget::container(widget::row::with_children(strip).spacing(STRIP_GAP))
++            .center_x(Length::Fill);
++
++        let content = widget::container(
++            widget::column::with_children([header.into(), picture.into(), strip.into()])
++                .spacing(space_xxs),
++        )
++        .padding([space_xxs, 0])
++        .width(Length::Fill)
++        .height(Length::Fill)
++        .style(|theme| widget::container::Style {
++            background: Some(cosmic::iced::Color::from(theme.cosmic().bg_color()).into()),
++            ..Default::default()
++        });
++        mouse_area::MouseArea::new(content)
++            .on_scroll(scroll_step)
++            .on_back_press(|_| Message::GalleryPrevious)
++            .on_forward_press(|_| Message::GalleryNext)
++            .into()
++    }
++
++    fn large_picture<'a>(&'a self, item: &'a Item) -> Option<Element<'a, Message>> {
++        let space_xxs = theme::spacing().space_xxs;
++        let path = item.path_opt();
++        Some(match &item.thumbnail_opt {
++            Some(ItemThumbnail::Svg(handle)) => widget::svg(handle.clone())
++                .width(Length::Fill)
++                .height(Length::Fill)
++                .into(),
++            Some(ItemThumbnail::Text(text)) => widget::text_editor::text_editor(text)
++                .padding(space_xxs)
++                .style(text_editor_class)
++                .into(),
++            thumbnail => {
++                let decoded = path.and_then(|path| self.large_image_manager.get_decoded(path));
++                // The thumbnail stands in until the picture is there, at the same size
++                let handle = match (decoded, thumbnail) {
++                    (Some(handle), _) | (None, Some(ItemThumbnail::Image(handle, _))) => handle,
++                    _ => return None,
++                };
++                let mut picture =
++                    widget::container(crate::load_image::loaded_image(handle.clone()).fill());
++                if let Some((width, height)) =
++                    path.and_then(|path| self.large_image_manager.dimensions(path))
++                {
++                    picture = picture.max_width(width as f32).max_height(height as f32);
++                }
++                match path.and_then(|path| self.large_image_manager.get_error(path)) {
++                    Some(error) => widget::column::with_children([
++                        picture.into(),
++                        widget::text::caption(error.as_str()).into(),
++                    ])
++                    .align_x(Alignment::Center)
++                    .into(),
++                    None => picture.into(),
++                }
++            }
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn strip_keeps_the_current_picture_in_the_middle() {
++        assert_eq!(strip_range(500, 100, 50), 48..53);
++        // At the ends it stays full
++        assert_eq!(strip_range(500, 100, 0), 0..5);
++        assert_eq!(strip_range(500, 100, 99), 95..100);
++        // Few pictures, a narrow window, none at all
++        assert_eq!(strip_range(5000, 3, 1), 0..3);
++        assert_eq!(strip_range(10, 3, 1), 1..2);
++        assert_eq!(strip_range(500, 0, 0), 0..0);
++    }
++
++    #[test]
++    fn the_wheel_moves_one_picture() {
++        let step = |y| scroll_step(ScrollDelta::Lines { x: 0.0, y });
++        assert!(matches!(step(1.0), Some(Message::GalleryPrevious)));
++        assert!(matches!(step(-1.0), Some(Message::GalleryNext)));
++        assert!(step(0.0).is_none());
++    }
++}

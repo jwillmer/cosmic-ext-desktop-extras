@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Wed, 11 Nov 2026 00:38:32 +0100
-Subject: [PATCH 01/15] Publish per-window tab and item counts for taskbar
+Subject: [PATCH 01/20] Publish per-window tab and item counts for taskbar
  applets
 
 Write $XDG_RUNTIME_DIR/cosmic-files-tabs/<pid>.json with the window
@@ -15,7 +15,7 @@ window closes or the app exits.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/src/app.rs b/src/app.rs
-index 375c1d9..359d481 100644
+index 3c7ce58..14e2140 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -771,6 +771,7 @@ pub struct App {
@@ -42,7 +42,7 @@ index 375c1d9..359d481 100644
              #[cfg(all(feature = "wayland", feature = "desktop-applet"))]
              layer_sizes: FxHashMap::default(),
          };
-@@ -4783,6 +4786,7 @@ impl Application for App {
+@@ -4774,6 +4777,7 @@ impl Application for App {
              Message::WindowClose => {
                  if let Some(window_id) = self.core.main_window_id() {
                      self.core.set_main_window_id(None);
@@ -50,7 +50,7 @@ index 375c1d9..359d481 100644
                      return Task::batch([
                          window::close(window_id),
                          Task::future(async move { cosmic::action::app(Message::MaybeExit) }),
-@@ -6448,6 +6452,9 @@ impl Application for App {
+@@ -6434,6 +6438,9 @@ impl Application for App {
  
      /// Creates a view after each update.
      fn view(&self) -> Element<'_, Self::Message> {

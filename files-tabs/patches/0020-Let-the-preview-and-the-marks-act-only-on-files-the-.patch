@@ -1,0 +1,1458 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Mon, 14 Dec 2026 13:11:22 +0100
+Subject: [PATCH 20/20] Let the preview and the marks act only on files the
+ user sees
+
+Hidden files cannot be selected while only marked files are shown, and the preview acts on the picture
+it shows. Marks follow renamed files and go with moved ones. Pictures of the preview are read in the
+background only, within a memory limit.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01BLrpLkndwxKjd3B6EqWDmv
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index fa57266..799455e 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -484,6 +484,7 @@ list-directories-first = Verzeichnisse zuerst auflisten
+ gallery-preview = Galerie-Vorschau
+ close-preview = Vorschau schließen
+ picture-unreadable = Dieses Bild lässt sich nicht lesen
++picture-too-large = Dieses Bild ist zu groß für die Vorschau
+ menu-settings = Einstellungen ...
+ menu-about = Über COSMIC Dateien ...
+ 
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 4cd9e05..6d4a546 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -479,6 +479,7 @@ list-directories-first = List directories first
+ gallery-preview = Gallery preview
+ close-preview = Close the preview
+ picture-unreadable = This picture cannot be read
++picture-too-large = This picture is too large for the preview
+ menu-settings = Settings...
+ menu-about = About COSMIC Files...
+ 
+diff --git a/src/app.rs b/src/app.rs
+index 54503ca..67689b2 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -355,6 +355,7 @@ pub enum Message {
+     CopyPath(Option<Entity>),
+     CopyTo(Option<Entity>),
+     CopyToResult(DialogResult),
++    MarksGone(Vec<PathBuf>),
+     CosmicSettings(&'static str),
+     Cut(Option<Entity>),
+     Delete(Option<Entity>),
+@@ -1516,6 +1517,37 @@ impl App {
+         })
+     }
+ 
++    /// Looks which marked files are gone after an operation on them, without holding up the window.
++    fn check_marks(&self, op: &Operation) -> Task<Message> {
++        let moved: &[PathBuf] = match op {
++            Operation::Copy { paths, .. }
++            | Operation::Move { paths, .. }
++            | Operation::Delete { paths } => paths,
++            Operation::PermanentlyDelete { paths } => paths,
++            _ => return Task::none(),
++        };
++        let mut marked: Vec<_> = self
++            .tab_model
++            .iter()
++            .filter_map(|entity| self.tab_model.data::<Tab>(entity))
++            .flat_map(|tab| tab.marks_in(moved))
++            .collect();
++        marked.sort();
++        marked.dedup();
++        if marked.is_empty() {
++            return Task::none();
++        }
++        Task::future(async move {
++            let gone = tokio::task::spawn_blocking(move || {
++                marked.retain(|path| path.symlink_metadata().is_err());
++                marked
++            })
++            .await
++            .unwrap_or_default();
++            cosmic::action::app(Message::MarksGone(gone))
++        })
++    }
++
+     fn handle_completed_operations(
+         &mut self,
+         completed: Vec<(u64, OperationSelection)>,
+@@ -1553,21 +1585,16 @@ impl App {
+                     }
+                 }
+ 
+-                // Marked files that were moved or deleted are not there any more
+-                let gone = match &op {
+-                    Operation::Move { paths, .. } | Operation::Delete { paths } => paths.as_slice(),
+-                    Operation::PermanentlyDelete { paths } => paths,
+-                    _ => &[],
+-                };
+-                let entities: Vec<_> = self.tab_model.iter().collect();
+-                for entity in entities {
+-                    if let Some(tab) = self.tab_model.data_mut::<Tab>(entity) {
+-                        tab.marks_moved(gone, &op_sel.ignored);
+-                    }
+-                }
++                commands.push(self.check_marks(&op));
+ 
+                 // If a favorite for a path has been renamed or moved, update it.
+                 if let Operation::Rename { ref from, ref to } = op {
++                    let entities: Vec<_> = self.tab_model.iter().collect();
++                    for entity in entities {
++                        if let Some(tab) = self.tab_model.data_mut::<Tab>(entity) {
++                            tab.rename_marks(from, to);
++                        }
++                    }
+                     if self.update_favorites([(from, to)].as_slice()) {
+                         commands.push(self.update_config());
+                     }
+@@ -1637,6 +1664,9 @@ impl App {
+                     }
+                 }
+ 
++                // It may have moved some of them
++                tasks.push(self.check_marks(&op));
++
+                 // Remove from progress
+                 self.progress_operations.remove(&id);
+                 self.failed_operations
+@@ -3481,6 +3511,14 @@ impl Application for App {
+                 let selected_paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 return self.copy_to(&selected_paths);
+             }
++            Message::MarksGone(paths) => {
++                let entities: Vec<_> = self.tab_model.iter().collect();
++                for entity in entities {
++                    if let Some(tab) = self.tab_model.data_mut::<Tab>(entity) {
++                        tab.drop_marks(&paths);
++                    }
++                }
++            }
+             Message::CopyToResult(result) => {
+                 match result {
+                     DialogResult::Cancel => {}
+@@ -5322,7 +5360,10 @@ impl Application for App {
+                         tab.parent_item_opt = parent_item_opt;
+                         // Only when the folder is opened: the view must not jump while files come and go
+                         if tab.items_opt.is_none() && matches!(tab.mode, tab::Mode::App) {
+-                            tab.is_photos = folder_view::is_photo_folder(&items);
++                            // A search starts empty and keeps what its folder is
++                            if !matches!(tab.location, Location::Search(..)) {
++                                tab.is_photos = folder_view::is_photo_folder(&items);
++                            }
+                             tab.config = folder_view::resolve(
+                                 &self.state.folder_views,
+                                 &tab.location,
+diff --git a/src/large_image.rs b/src/large_image.rs
+index b7b26ed..ea66206 100644
+--- a/src/large_image.rs
++++ b/src/large_image.rs
+@@ -1,7 +1,8 @@
+ use cosmic::widget;
+-use std::collections::{HashMap, HashSet};
++use std::collections::HashMap;
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, Mutex};
++use std::time::SystemTime;
+ 
+ /// Bytes per pixel in RGBA format (Red, Green, Blue, Alpha = 4 bytes)
+ pub const RGBA_BYTES_PER_PIXEL: u64 = 4;
+@@ -11,10 +12,8 @@ pub const RGBA_BYTES_PER_PIXEL: u64 = 4;
+ /// On Windows and macOS, only GPU buffer limits are enforced.
+ const SYSTEM_MEMORY_RESERVE_MB: u64 = 500;
+ 
+-/// Maximum memory allocation for gallery image decoding in MB.
+-/// Gallery mode uses the full memory budget since only one image decodes at a time.
+-/// This matches the ThumbCfg max_mem_mb budget for consistency.
+-const GALLERY_MEMORY_LIMIT_MB: u64 = 2000;
++/// Maximum memory for one picture of the preview in MB. Two can be decoded at once.
++const GALLERY_MEMORY_LIMIT_MB: u64 = 1000;
+ 
+ /// Threshold for considering an image "large" requiring GPU tiling
+ /// Atlas fragment/tile size in pixels. Large images are split into fragments of this size.
+@@ -229,330 +228,222 @@ pub fn check_memory_available(width: u32, height: u32) -> (bool, Option<String>)
+     check_ram_available(width, height)
+ }
+ 
+-/// Pictures decoded at the same time.
++/// Pictures decoded at the same time, each within `GALLERY_MEMORY_LIMIT_MB`.
+ static DECODE_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+ 
+-/// Decodes a picture for the preview in the background, no larger than `target_dimensions`. Gives nothing
+-/// when that fails, or when the user has moved on before it started.
++/// A picture that is ready to be shown.
++#[derive(Clone, Debug)]
++pub struct Decoded {
++    pub handle: widget::image::Handle,
++    /// Size of the upright picture in the file
++    pub dimensions: (u32, u32),
++}
++
++/// Why there is no picture. Without a text the thumbnail has to do: not every format can be read here.
++pub type DecodeError = Option<String>;
++
++/// The pictures the preview needs now, with the number of their latest request.
++pub type Wanted = Arc<Mutex<Vec<(PathBuf, u64)>>>;
++
++/// Decodes a picture for the preview in the background, not much larger than `display`. All reading happens
++/// here, because the file can be on a slow drive. Stops when the request is out of date.
+ pub async fn decode_large_image(
+     path: PathBuf,
+-    target_dimensions: Option<(u32, u32)>,
++    request: u64,
++    display: (u32, u32),
+     wanted: Wanted,
+-) -> Option<(u32, u32, Vec<u8>)> {
+-    let _permit = DECODE_SEMAPHORE.acquire().await.ok()?;
+-    if !wanted.lock().unwrap().contains(&path) {
+-        return None;
+-    }
++) -> Result<Decoded, DecodeError> {
++    let _permit = DECODE_SEMAPHORE.acquire().await.map_err(|_| None)?;
+     tokio::task::spawn_blocking(move || {
+-        let image = crate::picture::decode(&path, GALLERY_MEMORY_LIMIT_MB * DECIMAL_MB_TO_BYTES)
+-            .inspect_err(|err| log::warn!("failed to decode {}: {}", path.display(), err))
+-            .ok()?
+-            .into_rgba8();
+-        let image = match target_dimensions {
+-            Some((width, height)) => image::imageops::resize(
+-                &image,
+-                width,
+-                height,
+-                image::imageops::FilterType::CatmullRom,
++        if !wanted.lock().unwrap().contains(&(path.clone(), request)) {
++            return Err(None);
++        }
++        let (width, height, _) = crate::picture::dimensions(&path).map_err(|_| None)?;
++        if exceeds_memory_limit(width, height, GALLERY_MEMORY_LIMIT_MB) {
++            return Err(Some(crate::fl!("picture-too-large")));
++        }
++        // Turning and resizing it need a second one for a moment
++        if let (false, error) = check_memory_available(width, height.saturating_mul(2)) {
++            return Err(error);
++        }
++        let mut image =
++            crate::picture::decode(&path, GALLERY_MEMORY_LIMIT_MB * DECIMAL_MB_TO_BYTES)
++                .map_err(|err| {
++                    log::warn!("failed to decode {}: {}", path.display(), err);
++                    Some(crate::fl!("picture-unreadable"))
++                })?
++                .into_rgba8();
++        if let Some((width, height)) =
++            calculate_target_dimensions(width, height, display.0, display.1)
++        {
++            let filter = image::imageops::FilterType::CatmullRom;
++            image = image::imageops::resize(&image, width, height, filter);
++        }
++        Ok(Decoded {
++            handle: widget::image::Handle::from_rgba(
++                image.width(),
++                image.height(),
++                image.into_raw(),
+             ),
+-            None => image,
+-        };
+-        Some((image.width(), image.height(), image.into_raw()))
++            dimensions: (width, height),
++        })
+     })
+     .await
+-    .ok()
+-    .flatten()
++    .map_err(|_| None)?
+ }
+ 
+-/// The pictures the preview needs now: the current one and its neighbours.
+-pub type Wanted = Arc<Mutex<Vec<PathBuf>>>;
++#[derive(Debug)]
++struct Picture {
++    request: u64,
++    display: (u32, u32),
++    modified: Option<SystemTime>,
++    decoded: Option<Decoded>,
++    error: DecodeError,
++}
+ 
+-/// Manages state and operations for large image decoding in gallery mode
++/// The pictures of the preview: the current one and its neighbours, nothing else.
+ #[derive(Debug, Default)]
+ pub struct LargeImageManager {
+-    /// Paths of images currently being decoded
+-    decoding_images: HashSet<PathBuf>,
+-    /// Cache of decoded image handles
+-    decoded_images: HashMap<PathBuf, widget::image::Handle>,
+-    /// Display dimensions used for each decoded image (for resize detection)
+-    decoded_display_sizes: HashMap<PathBuf, (u32, u32)>,
+-    /// Errors encountered during decoding
+-    decode_errors: HashMap<PathBuf, String>,
+-    /// Generation counter for each decode to support cancellation.
+-    /// When a new decode is started for the same path, the generation is incremented.
+-    /// Only decodes matching the current generation are accepted when they complete.
+-    decode_generations: HashMap<PathBuf, u64>,
+-    /// Size of each upright picture
+-    dimensions: HashMap<PathBuf, (u32, u32)>,
++    pictures: HashMap<PathBuf, Picture>,
++    requests: u64,
+     wanted: Wanted,
+ }
+ 
+ impl LargeImageManager {
+-    pub fn new() -> Self {
+-        Self::default()
++    /// Frees all pictures except these, and returns those that have to be decoded, with their request
++    /// number: new ones, changed files, and all when the window has grown by more than a fifth.
++    pub fn request(
++        &mut self,
++        files: &[(PathBuf, Option<SystemTime>)],
++        display: (u32, u32),
++    ) -> Vec<(PathBuf, u64)> {
++        self.pictures
++            .retain(|path, _| files.iter().any(|(wanted, _)| wanted == path));
++        let mut todo = Vec::new();
++        for (path, modified) in files {
++            let grown = |old: u32, new: u32| u64::from(new) * 5 > u64::from(old) * 6;
++            let old = self.pictures.remove(path);
++            if let Some(picture) = old {
++                let is_current = picture.modified == *modified
++                    && !grown(picture.display.0, display.0)
++                    && !grown(picture.display.1, display.1);
++                let decoded = picture.decoded.clone();
++                self.pictures.insert(path.clone(), picture);
++                if is_current {
++                    continue;
++                }
++                self.add(path, *modified, display, decoded);
++            } else {
++                self.add(path, *modified, display, None);
++            }
++            todo.push((path.clone(), self.requests));
++        }
++        *self.wanted.lock().unwrap() = self
++            .pictures
++            .iter()
++            .map(|(path, picture)| (path.clone(), picture.request))
++            .collect();
++        todo
+     }
+ 
+-    /// Frees every picture except these. Returns false when they are the ones it already has.
+-    pub fn keep(&mut self, paths: Vec<PathBuf>) -> bool {
+-        let mut wanted = self.wanted.lock().unwrap();
+-        if *wanted == paths {
+-            return false;
+-        }
+-        self.decoding_images.retain(|path| paths.contains(path));
+-        self.decoded_images.retain(|path, _| paths.contains(path));
+-        self.decoded_display_sizes.retain(|path, _| paths.contains(path));
+-        self.decode_errors.retain(|path, _| paths.contains(path));
+-        self.dimensions.retain(|path, _| paths.contains(path));
+-        *wanted = paths;
+-        true
++    /// Notes a new request. The old picture stays until the new one is there.
++    fn add(
++        &mut self,
++        path: &Path,
++        modified: Option<SystemTime>,
++        display: (u32, u32),
++        decoded: Option<Decoded>,
++    ) {
++        self.requests += 1;
++        self.pictures.insert(
++            path.to_path_buf(),
++            Picture {
++                request: self.requests,
++                display,
++                modified,
++                decoded,
++                error: None,
++            },
++        );
+     }
+ 
+     pub fn wanted(&self) -> Wanted {
+         self.wanted.clone()
+     }
+ 
+-    /// Size of the upright picture, once it was asked for.
+-    pub fn dimensions(&self, path: &Path) -> Option<(u32, u32)> {
+-        self.dimensions.get(path).copied()
+-    }
+-
+-    /// A decode ended without a picture.
+-    pub fn decode_failed(&mut self, path: &Path, generation: u64) {
+-        if self.is_decoding(path) && self.decode_generations.get(path) == Some(&generation) {
+-            self.store_error(path.to_path_buf(), crate::fl!("picture-unreadable"));
+-        }
+-    }
+-
+-    pub fn is_decoding(&self, path: &Path) -> bool {
+-        self.decoding_images.contains(path)
+-    }
+-
+-    pub fn get_decoded(&self, path: &Path) -> Option<&widget::image::Handle> {
+-        self.decoded_images.get(path)
+-    }
+-
+-    pub fn get_error(&self, path: &Path) -> Option<&String> {
+-        self.decode_errors.get(path)
+-    }
+-
+-    /// Store a decoded image if the generation matches (not superseded by newer decode).
+-    /// Returns true if stored, false if rejected due to generation mismatch.
+-    pub fn store_decoded_with_generation(
+-        &mut self,
+-        path: PathBuf,
+-        handle: widget::image::Handle,
+-        display_size: Option<(u32, u32)>,
+-        generation: u64,
+-    ) -> bool {
+-        // The user has moved on
+-        if !self.is_decoding(&path) {
+-            return false;
+-        }
+-
+-        // Check if this decode is still current (not superseded by a newer one)
+-        if let Some(&current_gen) = self.decode_generations.get(&path)
+-            && generation != current_gen
++    /// Takes a result, unless the user has moved on or a newer request is running.
++    pub fn store(&mut self, path: &Path, request: u64, result: Result<Decoded, DecodeError>) {
++        if let Some(picture) = self.pictures.get_mut(path)
++            && picture.request == request
+         {
+-            log::info!(
+-                "Discarding outdated decode for {} (generation {} != current {})",
+-                path.display(),
+-                generation,
+-                current_gen
+-            );
+-            return false;
+-        }
+-
+-        log::info!(
+-            "Storing decoded image for {} (generation {})",
+-            path.display(),
+-            generation
+-        );
+-
+-        self.decoded_images.insert(path.clone(), handle);
+-        if let Some(size) = display_size {
+-            self.decoded_display_sizes.insert(path.clone(), size);
++            match result {
++                Ok(decoded) => picture.decoded = Some(decoded),
++                Err(error) => picture.error = error,
++            }
+         }
+-        self.decoding_images.remove(&path);
+-        true
+     }
+ 
+-    pub fn store_error(&mut self, path: PathBuf, error: String) {
+-        self.decode_errors.insert(path.clone(), error);
+-        self.decoding_images.remove(&path);
++    pub fn decoded(&self, path: &Path) -> Option<&Decoded> {
++        self.pictures.get(path)?.decoded.as_ref()
+     }
+ 
+-    pub fn clear_error(&mut self, path: &Path) {
+-        self.decode_errors.remove(path);
++    pub fn error(&self, path: &Path) -> Option<&str> {
++        self.pictures.get(path)?.error.as_deref()
+     }
++}
+ 
+-    pub fn clear_cache(&mut self) {
+-        log::info!(
+-            "Clearing {} cached images from large image manager",
+-            self.decoded_images.len()
+-        );
+-        self.decoded_images.clear();
+-    }
++#[cfg(test)]
++mod tests {
++    use super::*;
+ 
+-    pub fn cache_size(&self) -> usize {
+-        self.decoded_images.len()
++    fn files(names: &[&str]) -> Vec<(PathBuf, Option<SystemTime>)> {
++        names.iter().map(|name| (name.into(), None)).collect()
+     }
+ 
+-    pub fn cache_is_empty(&self) -> bool {
+-        self.decoded_images.is_empty()
+-    }
+-
+-    /// Check if an image should be re-decoded due to display size increase.
+-    /// Returns true only if the display size has INCREASED by more than 20% in either dimension.
+-    /// Does NOT re-decode for smaller sizes (GPU can efficiently downscale).
+-    pub fn needs_redecode_for_size(
+-        &self,
+-        path: &Path,
+-        new_display_size: Option<(u32, u32)>,
+-    ) -> bool {
+-        let Some(new_size) = new_display_size else {
+-            return false;
+-        };
+-
+-        let Some(&old_size) = self.decoded_display_sizes.get(path) else {
+-            return false;
+-        };
+-
+-        const REDECODE_THRESHOLD: f32 = 0.2;
+-
+-        let width_increase = (new_size.0 as f32 / old_size.0 as f32) - 1.0;
+-        let height_increase = (new_size.1 as f32 / old_size.1 as f32) - 1.0;
+-
+-        let needs_redecode =
+-            width_increase > REDECODE_THRESHOLD || height_increase > REDECODE_THRESHOLD;
+-
+-        if needs_redecode {
+-            log::info!(
+-                "Display size increased significantly for {}: {}x{} -> {}x{} (increase: {:.1}% width, {:.1}% height) - re-decoding at higher resolution",
+-                path.display(),
+-                old_size.0,
+-                old_size.1,
+-                new_size.0,
+-                new_size.1,
+-                width_increase * 100.0,
+-                height_increase * 100.0
+-            );
+-        } else if width_increase < -REDECODE_THRESHOLD || height_increase < -REDECODE_THRESHOLD {
+-            log::debug!(
+-                "Display size decreased for {}: {}x{} -> {}x{} (decrease: {:.1}% width, {:.1}% height) - keeping existing higher resolution",
+-                path.display(),
+-                old_size.0,
+-                old_size.1,
+-                new_size.0,
+-                new_size.1,
+-                width_increase * 100.0,
+-                height_increase * 100.0
+-            );
++    fn picture() -> Decoded {
++        Decoded {
++            handle: widget::image::Handle::from_rgba(1, 1, vec![0; 4]),
++            dimensions: (1, 1),
+         }
+-
+-        needs_redecode
+     }
+ 
+-    /// Attempt to decode a large image, checking memory availability first.
+-    /// Returns (should_decode, target_dimensions, generation) tuple.
+-    pub fn try_decode(
+-        &mut self,
+-        path: &PathBuf,
+-        display_dimensions: Option<(u32, u32)>,
+-    ) -> (bool, Option<(u32, u32)>, u64) {
+-        self.clear_error(path);
+-        let is_currently_decoding = self.is_decoding(path);
+-        let needs_redecode = self.needs_redecode_for_size(path, display_dimensions);
+-
+-        if is_currently_decoding && !needs_redecode {
+-            // Get current generation for the ongoing decode
+-            let generation = self.decode_generations.get(path).copied().unwrap_or(0);
+-            return (false, None, generation);
+-        }
+-
+-        if self.get_decoded(path).is_some() && !needs_redecode && !is_currently_decoding {
+-            let generation = self.decode_generations.get(path).copied().unwrap_or(0);
+-            return (false, None, generation);
+-        }
+-
+-        // The thumbnail has to do for a picture that only an external thumbnailer can read
+-        let Ok((width, height, _)) = crate::picture::dimensions(path) else {
+-            return (false, None, 0);
+-        };
+-        self.dimensions.insert(path.clone(), (width, height));
+-
+-        let target_dimensions = if let Some((display_w, display_h)) = display_dimensions {
+-            calculate_target_dimensions(width, height, display_w, display_h)
+-        } else {
+-            None
+-        };
+-
+-        // Check memory for target size (if resizing) or full size
+-        let (check_w, check_h) = target_dimensions.unwrap_or((width, height));
+-        if !self.ensure_memory_available(path, check_w, check_h) {
+-            return (false, None, 0);
++    #[test]
++    fn keeps_only_the_current_picture_and_its_neighbours() {
++        let mut manager = LargeImageManager::default();
++        let first = manager.request(&files(&["a", "b"]), (100, 100));
++        assert_eq!(first.len(), 2);
++        for (path, request) in &first {
++            manager.store(path, *request, Ok(picture()));
+         }
+-
+-        // Increment generation counter (cancels any previous decode)
+-        let generation = self
+-            .decode_generations
+-            .entry(path.clone())
+-            .and_modify(|g| *g += 1)
+-            .or_insert(1);
+-        let generation = *generation;
+-
+-        if is_currently_decoding {
+-            log::info!(
+-                "Cancelling previous decode for {} and starting new one (generation {})",
+-                path.display(),
+-                generation
+-            );
+-        }
+-
+-        // Mark as decoding
+-        self.decoding_images.insert(path.clone());
+-        (true, target_dimensions, generation)
++        // Only the new neighbour is read
++        let next = manager.request(&files(&["b", "c"]), (100, 100));
++        assert_eq!(next.len(), 1);
++        assert!(manager.decoded(Path::new("a")).is_none());
++        assert!(manager.decoded(Path::new("b")).is_some());
++        // A late result of a picture that was left is dropped
++        manager.store(Path::new("a"), first[0].1, Ok(picture()));
++        assert!(manager.decoded(Path::new("a")).is_none());
+     }
+ 
+-    /// Check if sufficient memory is available, clearing cache if needed.
+-    /// Returns true if memory is available, false otherwise.
+-    fn ensure_memory_available(&mut self, path: &Path, width: u32, height: u32) -> bool {
+-        let (has_memory, error_opt) = check_memory_available(width, height);
+-
+-        if has_memory {
+-            return true;
+-        }
+-
+-        if self.cache_is_empty() {
+-            if let Some(error_msg) = error_opt {
+-                self.store_error(path.to_path_buf(), error_msg);
+-                log::warn!(
+-                    "Cannot load {}: insufficient memory and cache is empty",
+-                    path.display()
+-                );
+-            }
+-            return false;
+-        }
+-
+-        log::info!(
+-            "Insufficient memory, clearing {} cached images",
+-            self.cache_size()
+-        );
+-        self.clear_cache();
+-
+-        let (has_memory_after_clear, error_opt_after) = check_memory_available(width, height);
+-
+-        if has_memory_after_clear {
+-            log::info!("Memory available after cache clear, proceeding with decode");
+-            return true;
+-        }
++    #[test]
++    fn a_growing_window_asks_once_per_step() {
++        let mut manager = LargeImageManager::default();
++        let first = manager.request(&files(&["a"]), (100, 100));
++        manager.store(Path::new("a"), first[0].1, Ok(picture()));
++        assert!(manager.request(&files(&["a"]), (115, 100)).is_empty());
++        let second = manager.request(&files(&["a"]), (130, 100));
++        assert_eq!(second.len(), 1);
++        // The old one stays until the sharper one is there, and the old request is void
++        assert!(manager.decoded(Path::new("a")).is_some());
++        assert!(manager.request(&files(&["a"]), (140, 100)).is_empty());
++        assert_eq!(*manager.wanted().lock().unwrap(), second);
++    }
+ 
+-        if let Some(error_msg) = error_opt_after {
+-            self.store_error(path.to_path_buf(), error_msg);
+-            log::warn!(
+-                "Cannot load {}: insufficient memory even after cache clear",
+-                path.display()
+-            );
+-        }
+-        false
++    #[test]
++    fn a_changed_file_is_read_again() {
++        let mut manager = LargeImageManager::default();
++        manager.request(&files(&["a"]), (100, 100));
++        let changed = [("a".into(), Some(SystemTime::UNIX_EPOCH))];
++        assert_eq!(manager.request(&changed, (100, 100)).len(), 1);
+     }
+ }
+diff --git a/src/picture.rs b/src/picture.rs
+index 0ddc33f..6e5d892 100644
+--- a/src/picture.rs
++++ b/src/picture.rs
+@@ -27,6 +27,11 @@ pub fn decode(path: &Path, max_alloc: u64) -> ImageResult<DynamicImage> {
+     reader.limits(limits);
+     let mut decoder = reader.into_decoder()?;
+     let orientation = orientation(&mut decoder);
++    // `ImageReader::decode` does this, `from_decoder` does not
++    let mut limits = Limits::default();
++    limits.max_alloc = Some(max_alloc);
++    limits.reserve(decoder.total_bytes())?;
++    decoder.set_limits(limits)?;
+     let mut image = DynamicImage::from_decoder(decoder)?;
+     image.apply_orientation(orientation);
+     Ok(image)
+@@ -88,6 +93,7 @@ pub mod tests {
+         assert_eq!(dimensions(&path).unwrap(), (20, 40, true));
+         let image = decode(&path, 1_000_000).unwrap().into_rgb8();
+         assert_eq!(image.dimensions(), (20, 40));
++        assert!(decode(&path, 1000).is_err(), "40x20 pixels need 2400 bytes");
+         // Turned clockwise: the left side is at the top now
+         assert!(image.get_pixel(10, 5).0[0] > 200 && image.get_pixel(10, 35).0[2] > 200);
+     }
+diff --git a/src/tab.rs b/src/tab.rs
+index 9addd05..0bf7f92 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -1,7 +1,7 @@
+-#[cfg(feature = "desktop")]
+ mod gallery;
+ mod marks;
+ 
++#[cfg(feature = "desktop")]
+ use cosmic::desktop::fde::{DesktopEntry, get_languages_from_env};
+ use cosmic::iced::advanced::graphics;
+ use cosmic::iced::advanced::text::{self, Paragraph};
+@@ -56,7 +56,7 @@ use crate::item::{
+     folder_name, item_from_path, item_from_search_item,
+ };
+ use crate::large_image::{
+-    LargeImageManager, decode_large_image, should_use_dedicated_worker,
++    DecodeError, Decoded, LargeImageManager, decode_large_image, should_use_dedicated_worker,
+ };
+ use crate::localize::LANGUAGE_SORTER;
+ use crate::location::{EditLocation, Location, SearchLocation};
+@@ -439,14 +439,13 @@ pub enum Message {
+     Checksums(PathBuf, ChecksumState),
+     CalculateChecksums(PathBuf),
+     CopyChecksum(String),
+-    ImageNotDecoded(PathBuf, u64),
++    PictureDecoded(PathBuf, u64, Result<Decoded, DecodeError>),
+     GallerySelect(usize),
+     MarkToggle,
+     MarksOnly(bool),
+     MarksClear,
+     MarksCopyTo,
+     MarksMoveTo,
+-    ImageDecoded(PathBuf, u32, u32, Vec<u8>, Option<(u32, u32)>, u64), // path, width, height, pixels, display_size, generation
+ }
+ 
+ #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+@@ -563,6 +562,8 @@ pub struct Tab {
+     pub sort_name: HeadingOptions,
+     pub sort_direction: bool,
+     pub gallery: bool,
++    /// What was selected when the preview was opened
++    gallery_selection: Vec<Location>,
+     marks: marks::Marks,
+     pub(crate) parent_item_opt: Option<Box<Item>>,
+     pub(crate) items_opt: Option<Vec<Item>>,
+@@ -672,6 +673,7 @@ impl Tab {
+             sort_name,
+             sort_direction,
+             gallery: false,
++            gallery_selection: Vec::new(),
+             marks: marks::Marks::default(),
+             parent_item_opt: None,
+             items_opt: None,
+@@ -686,7 +688,7 @@ impl Tab {
+             date_time_formatter: date_time_formatter(config.military_time),
+             time_formatter: time_formatter(config.military_time),
+             window_id,
+-            large_image_manager: LargeImageManager::new(),
++            large_image_manager: LargeImageManager::default(),
+         }
+     }
+ 
+@@ -791,8 +793,9 @@ impl Tab {
+         if let Some(ref items) = self.items_opt {
+             items
+                 .iter()
+-                .filter_map(|item| {
+-                    if item.state.selected {
++                .enumerate()
++                .filter_map(|(index, item)| {
++                    if self.acts_on(index, item) {
+                         item.location_opt.clone()
+                     } else {
+                         None
+@@ -841,8 +844,17 @@ impl Tab {
+     /// Selects the first item whose name starts with the given prefix (case-insensitive).
+     /// Returns true if an item was selected.
+     pub fn select_by_prefix(&mut self, prefix: &str) -> bool {
++        if self.gallery {
++            return false;
++        }
+         let prefix_lower = prefix.to_lowercase();
+         let focus = self.select_focus.take();
++        let shown: Vec<bool> = self
++            .items_opt
++            .iter()
++            .flatten()
++            .map(|item| self.is_shown(item))
++            .collect();
+ 
+         if let Some(ref mut items) = self.items_opt {
+             // First, deselect all items
+@@ -863,6 +875,7 @@ impl Tab {
+             self.select_focus = Self::select_first_prefix_from_index(
+                 &prefix_lower,
+                 items,
++                &shown,
+                 start,
+                 self.sort_direction,
+             );
+@@ -888,6 +901,7 @@ impl Tab {
+             self.select_focus = Self::select_first_prefix_from_index(
+                 &first.to_string(),
+                 items,
++                &shown,
+                 start,
+                 self.sort_direction,
+             );
+@@ -908,6 +922,7 @@ impl Tab {
+     fn select_first_prefix_from_index(
+         prefix_lower: &str,
+         items: &mut [Item],
++        shown: &[bool],
+         start: usize,
+         forward: bool,
+     ) -> Option<usize> {
+@@ -923,7 +938,8 @@ impl Tab {
+             .iter_mut()
+             .enumerate()
+             .map(|(i, item)| (i + start, item))
+-            .chain(until.iter_mut().enumerate());
++            .chain(until.iter_mut().enumerate())
++            .filter(|(i, _)| shown.get(*i) == Some(&true));
+ 
+         if forward {
+             Self::select_first_prefix_match(prefix_lower, search_items)
+@@ -949,6 +965,11 @@ impl Tab {
+     }
+ 
+     pub fn select_paths(&mut self, paths: Vec<PathBuf>) {
++        if self.gallery && !self.has_any(&paths) {
++            // Copied from the preview to somewhere else
++            return;
++        }
++        self.reveal(&paths);
+         self.select_focus = None;
+         if let Some(ref mut items) = self.items_opt {
+             for (i, item) in items.iter_mut().enumerate() {
+@@ -1184,7 +1205,7 @@ impl Tab {
+ 
+     /// Loads the current picture of the preview and its neighbours, and frees all others.
+     fn load_pictures(&mut self) -> Vec<Command> {
+-        let mut paths = Vec::new();
++        let mut files = Vec::new();
+         if self.gallery {
+             let items = self.gallery_items();
+             if let Some(current) = items
+@@ -1193,67 +1214,54 @@ impl Tab {
+             {
+                 // The current one first
+                 for i in [Some(current), current.checked_add(1), current.checked_sub(1)] {
+-                    if let Some((_, item)) = i.and_then(|i| items.get(i))
+-                        && item.mime.type_() == mime::IMAGE
++                    let Some((_, item)) = i.and_then(|i| items.get(i)) else {
++                        continue;
++                    };
++                    // A neighbour on a remote drive would be downloaded for nothing
++                    #[cfg(feature = "gvfs")]
++                    if i != Some(current) && matches!(item.metadata, ItemMetadata::GvfsPath { .. }) {
++                        continue;
++                    }
++                    if item.mime.type_() == mime::IMAGE
+                         && item.mime.subtype() != mime::SVG
+                         && let Some(path) = item.path_opt()
+                     {
+-                        paths.push(path.clone());
++                        files.push((path.clone(), item.metadata.modified()));
+                     }
+                 }
+             }
+         }
+-        if !self.large_image_manager.keep(paths.clone()) {
+-            return Vec::new();
+-        }
+-        self.decode_pictures(paths)
+-    }
+-
+-    fn decode_pictures(&mut self, paths: Vec<PathBuf>) -> Vec<Command> {
+-        let display_dimensions = self
++        let display = self
+             .size_opt
+             .get()
+-            .map(|size| (size.width as u32, size.height as u32));
+-        let mut commands = Vec::new();
+-        for path in paths {
+-            let (should_decode, target_dimensions, generation) = self
+-                .large_image_manager
+-                .try_decode(&path, display_dimensions);
+-            if !should_decode {
+-                continue;
+-            }
+-            let wanted = self.large_image_manager.wanted();
+-            commands.push(Command::Iced(
+-                cosmic::iced::Task::perform(
+-                    decode_large_image(path.clone(), target_dimensions, wanted),
+-                    move |result| match result {
+-                        Some((width, height, pixels)) => Message::ImageDecoded(
+-                            path.clone(),
+-                            width,
+-                            height,
+-                            pixels,
+-                            display_dimensions,
+-                            generation,
+-                        ),
+-                        None => Message::ImageNotDecoded(path.clone(), generation),
+-                    },
++            .map_or((1920, 1080), |size| (size.width as u32, size.height as u32));
++        let todo = self.large_image_manager.request(&files, display);
++        let wanted = self.large_image_manager.wanted();
++        todo.into_iter()
++            .map(|(path, request)| {
++                Command::Iced(
++                    cosmic::iced::Task::perform(
++                        decode_large_image(path.clone(), request, display, wanted.clone()),
++                        move |result| Message::PictureDecoded(path.clone(), request, result),
++                    )
++                    .into(),
+                 )
+-                .into(),
+-            ));
+-        }
+-        commands
++            })
++            .collect()
+     }
+ 
+     pub fn change_location(&mut self, location: &Location, history_i_opt: Option<usize>) {
++        let is_same_folder = self.location.path_opt().is_some()
++            && self.location.path_opt() == location.normalize().path_opt();
+         self.location = location.normalize();
+         self.location_ancestors = self.location.ancestors();
+         self.location_title = self.location.title();
+         self.edit_location = None;
+         self.items_opt = None;
+-        self.is_photos = false;
++        self.is_photos &= is_same_folder;
+         self.gallery = false;
+         self.marks.leave_folder();
+-        self.large_image_manager.keep(Vec::new());
++        self.large_image_manager.request(&[], (0, 0));
+         //TODO: remember scroll by location?
+         self.scroll_opt = None;
+         self.select_focus = None;
+@@ -1296,6 +1304,7 @@ impl Tab {
+         let mut history_i_opt = None;
+         let mod_ctrl = modifiers.contains(Modifiers::CTRL) && self.mode.multiple();
+         let mod_shift = modifiers.contains(Modifiers::SHIFT) && self.mode.multiple();
++        let message = self.gallery_jump(message);
+         match message {
+             Message::AddNetworkDrive => {
+                 commands.push(Command::AddNetworkDrive);
+@@ -1700,7 +1709,7 @@ impl Tab {
+                 }
+             }
+             Message::Gallery(gallery) => {
+-                self.gallery = gallery;
++                self.set_gallery(gallery);
+             }
+             Message::GallerySelect(index) => {
+                 if let Some((row, col)) = self
+@@ -1747,8 +1756,7 @@ impl Tab {
+                     }
+                 }
+                 if let Some((row, col)) = pos_opt {
+-                    // Should mod_shift be available?
+-                    self.select_position(row, col, mod_shift);
++                    self.select_position(row, col, false);
+                 }
+                 if let Some(offset) = self.select_focus_scroll() {
+                     commands.push(Command::Iced(
+@@ -1767,24 +1775,7 @@ impl Tab {
+                 }
+             }
+             Message::GalleryToggle => {
+-                if let Some(indices) = self.column_sort() {
+-                    let focus = self.select_focus;
+-                    let mut items = indices
+-                        .iter()
+-                        .filter(|(_, item)| item.state.selected && item.can_gallery());
+-                    // The one the user was on, if several are selected
+-                    let first = items.clone().map(|(index, _)| *index).next();
+-                    if let Some(index) = items
+-                        .find(|(index, _)| Some(*index) == focus)
+-                        .map(|(index, _)| *index)
+-                        .or(first)
+-                    {
+-                        self.select_focus = Some(index);
+-                        self.gallery = !self.gallery;
+-                    } else {
+-                        self.gallery = false;
+-                    }
+-                }
++                self.set_gallery(!self.gallery);
+             }
+             Message::GoNext => {
+                 if let Some(history_i) = self.history_i.checked_add(1)
+@@ -2256,10 +2247,6 @@ impl Tab {
+                 }
+             }
+             Message::Resize(viewport) => {
+-                if self.gallery {
+-                    let paths = self.large_image_manager.wanted().lock().unwrap().clone();
+-                    commands.extend(self.decode_pictures(paths));
+-                }
+                 // Scroll to ensure focused item still in view
+                 if self.viewport_opt.map(|v| v.size()) != Some(viewport.size())
+                     && let Some(offset) = self.select_focus_scroll()
+@@ -2343,6 +2330,11 @@ impl Tab {
+                                     let item =
+                                         item_from_search_item(search_item, IconSizes::default());
+                                     items.insert(index, item);
++                                    let moved = |i: usize| if i >= index { i + 1 } else { i };
++                                    self.select_focus = self.select_focus.map(moved);
++                                    self.select_range =
++                                        self.select_range.map(|(a, b)| (moved(a), moved(b)));
++                                    self.clicked = self.clicked.map(moved);
+                                 }
+                                 // Ensure that updates make it to the GUI in a timely manner
+                                 if !finished && duration.elapsed() >= MAX_SEARCH_LATENCY {
+@@ -2352,6 +2344,13 @@ impl Tab {
+                         }
+                         if items.len() >= MAX_SEARCH_RESULTS {
+                             items.truncate(MAX_SEARCH_RESULTS);
++                            self.select_focus =
++                                self.select_focus.filter(|i| *i < MAX_SEARCH_RESULTS);
++                            self.select_range = self
++                                .select_range
++                                .filter(|(a, b)| a.max(b) < &MAX_SEARCH_RESULTS);
++                            self.clicked = self.clicked.filter(|i| *i < MAX_SEARCH_RESULTS);
++                            self.gallery &= self.select_focus.is_some();
+                             if let Some(last_modified) =
+                                 items.last().and_then(|item| item.metadata.modified())
+                             {
+@@ -2366,6 +2365,8 @@ impl Tab {
+                     self.search_context = None;
+                 }
+             }
++            // The preview shows one picture
++            Message::SelectAll if self.gallery => {}
+             Message::SelectAll => {
+                 self.select_all();
+                 if self.select_focus.take().is_some() {
+@@ -2504,20 +2505,8 @@ impl Tab {
+             Message::MarksClear => self.clear_marks(),
+             Message::MarksCopyTo => commands.extend(self.marks_command(Command::CopyTo)),
+             Message::MarksMoveTo => commands.extend(self.marks_command(Command::MoveTo)),
+-            Message::ImageNotDecoded(path, generation) => {
+-                self.large_image_manager.decode_failed(&path, generation);
+-            }
+-            Message::ImageDecoded(path, width, height, pixels, display_size, generation) => {
+-                // Create handle from pre-decoded RGBA data (fast!)
+-                let handle = widget::image::Handle::from_rgba(width, height, pixels);
+-
+-                // Store decoded image handle if generation still matches (not superseded)
+-                self.large_image_manager.store_decoded_with_generation(
+-                    path,
+-                    handle,
+-                    display_size,
+-                    generation,
+-                );
++            Message::PictureDecoded(path, request, result) => {
++                self.large_image_manager.store(&path, request, result);
+             }
+             Message::ToggleSort(heading_option) => {
+                 if !matches!(self.location, Location::Search(..)) {
+@@ -2743,6 +2732,7 @@ impl Tab {
+             }
+         }
+ 
++        self.trim_selection();
+         commands.extend(self.load_pictures());
+         commands
+     }
+@@ -5213,6 +5203,135 @@ mod tests {
+         Ok(())
+     }
+ 
++    /// A folder with the pictures 0.png to 4.png.
++    fn tab_pictures() -> (TempDir, Tab) {
++        let fs = empty_fs().unwrap();
++        for i in 0..5 {
++            fs::write(fs.path().join(format!("{i}.png")), "").unwrap();
++        }
++        let location = Location::Path(fs.path().into());
++        let mut tab = Tab::new(
++            location,
++            TabConfig::default(),
++            ThumbCfg::default(),
++            None,
++            widget::Id::unique(),
++            None,
++        );
++        tab.set_items(scan_path(&fs.path().to_path_buf(), IconSizes::default()));
++        // Drawing the view does this
++        for (column, item) in tab.items_opt.iter().flatten().enumerate() {
++            item.state.pos_opt.set(Some((0, column)));
++        }
++        (fs, tab)
++    }
++
++    fn selected(tab: &Tab) -> Vec<String> {
++        let mut names: Vec<_> = tab
++            .selected_locations()
++            .iter()
++            .filter_map(|location| location.path_opt())
++            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
++            .collect();
++        names.sort();
++        names
++    }
++
++    fn index_of(tab: &Tab, name: &str) -> usize {
++        let items = tab.items_opt.as_deref().unwrap();
++        items.iter().position(|item| item.name == name).unwrap()
++    }
++
++    fn click(tab: &mut Tab, name: &str, modifiers: Modifiers) {
++        let index = index_of(tab, name);
++        tab.update(Message::Click(Some(index)), modifiers);
++    }
++
++    #[test]
++    fn only_marked_files_can_be_selected_while_the_others_are_hidden() {
++        let (_fs, mut tab) = tab_pictures();
++        click(&mut tab, "0.png", Modifiers::empty());
++        click(&mut tab, "4.png", Modifiers::CTRL);
++        tab.update(Message::MarkToggle, Modifiers::empty());
++        tab.update(Message::MarksOnly(true), Modifiers::empty());
++
++        click(&mut tab, "0.png", Modifiers::empty());
++        click(&mut tab, "4.png", Modifiers::SHIFT);
++        assert_eq!(selected(&tab), ["0.png", "4.png"]);
++
++        assert!(!tab.select_by_prefix("2"));
++        assert!(tab.select_by_prefix("4"));
++    }
++
++    #[test]
++    fn files_that_arrive_are_shown_again() {
++        let (fs, mut tab) = tab_pictures();
++        click(&mut tab, "0.png", Modifiers::empty());
++        tab.update(Message::MarkToggle, Modifiers::empty());
++        tab.update(Message::MarksOnly(true), Modifiers::empty());
++        tab.select_paths(vec![fs.path().join("2.png")]);
++        assert_eq!(selected(&tab), ["2.png"]);
++        let items = tab.items_opt.as_deref().unwrap();
++        assert!(items.iter().all(|item| tab.is_shown(item)));
++    }
++
++    #[test]
++    fn the_preview_marks_only_the_picture_it_shows() {
++        let (fs, mut tab) = tab_pictures();
++        click(&mut tab, "1.png", Modifiers::empty());
++        click(&mut tab, "3.png", Modifiers::SHIFT);
++        assert_eq!(selected(&tab), ["1.png", "2.png", "3.png"]);
++        tab.update(Message::GalleryToggle, Modifiers::empty());
++        let shown = selected(&tab);
++        assert_eq!(shown.len(), 1);
++        tab.update(Message::MarkToggle, Modifiers::empty());
++        assert_eq!(tab.marked_paths(), [fs.path().join(&shown[0])]);
++
++        // A copy to another folder leaves the preview alone
++        tab.select_paths(vec!["/elsewhere/1.png".into()]);
++        tab.update(Message::SelectAll, Modifiers::empty());
++        assert_eq!(selected(&tab), shown);
++        // And the selection is back after it
++        tab.update(Message::Gallery(false), Modifiers::empty());
++        assert_eq!(selected(&tab), ["1.png", "2.png", "3.png"]);
++    }
++
++    #[test]
++    fn the_preview_opens_the_selected_picture() {
++        let (_fs, mut tab) = tab_pictures();
++        click(&mut tab, "1.png", Modifiers::empty());
++        let index = index_of(&tab, "3.png");
++        tab.update(Message::RightClick(None, Some(index)), Modifiers::empty());
++        tab.update(Message::Gallery(true), Modifiers::empty());
++        assert_eq!(selected(&tab), ["3.png"]);
++    }
++
++    #[test]
++    fn renamed_folders_keep_their_marks() {
++        let (fs, mut tab) = tab_pictures();
++        tab.update(Message::SelectAll, Modifiers::empty());
++        tab.update(Message::MarkToggle, Modifiers::empty());
++        tab.update(Message::MarksOnly(true), Modifiers::empty());
++        tab.select_paths(vec!["/elsewhere/1.png".into()]);
++        tab.rename_marks(fs.path(), "/new".as_ref());
++        assert_eq!(tab.marked_paths()[0], PathBuf::from("/new/0.png"));
++        tab.rename_marks("/new/0.png".as_ref(), "/new/a.png".as_ref());
++        assert!(tab.marked_paths().contains(&"/new/a.png".into()));
++    }
++
++    #[test]
++    fn marks_go_with_the_files() {
++        let (fs, mut tab) = tab_pictures();
++        tab.update(Message::SelectAll, Modifiers::empty());
++        tab.update(Message::MarkToggle, Modifiers::empty());
++        let (gone, other) = (fs.path().join("1.png"), fs.path().join("2.png"));
++        assert_eq!(tab.marks_in(&[fs.path().into()]).len(), 5);
++        assert_eq!(tab.marks_in(&[gone.clone()]), [gone.clone()]);
++        tab.drop_marks(&[gone.clone()]);
++        assert!(!tab.marked_paths().contains(&gone));
++        assert!(tab.marked_paths().contains(&other));
++    }
++
+     fn tab_history() -> io::Result<(TempDir, Tab, Vec<PathBuf>)> {
+         let fs = simple_fs(NUM_FILES, NUM_NESTED, NUM_DIRS, NUM_NESTED, NAME_LEN)?;
+         let path = fs.path();
+diff --git a/src/tab/gallery.rs b/src/tab/gallery.rs
+index b815066..a7bc11c 100644
+--- a/src/tab/gallery.rs
++++ b/src/tab/gallery.rs
+@@ -44,6 +44,77 @@ fn scroll_step(delta: ScrollDelta) -> Option<Message> {
+ }
+ 
+ impl Tab {
++    /// Opens the preview on a selected picture, or closes it.
++    pub(super) fn set_gallery(&mut self, open: bool) {
++        if open == self.gallery {
++            return;
++        }
++        if open {
++            let selected = self.selected_locations();
++            let Some(sorted) = self.column_sort() else {
++                return;
++            };
++            let pictures = || {
++                sorted
++                    .iter()
++                    .filter(|(index, item)| self.acts_on(*index, item) && item.can_gallery())
++                    .map(|(index, _)| *index)
++            };
++            // The one the user was on, if several are selected
++            let focus = pictures().find(|index| Some(*index) == self.select_focus);
++            let Some(index) = focus.or_else(|| pictures().next()) else {
++                return;
++            };
++            self.select_focus = Some(index);
++            self.gallery_selection = selected;
++            self.gallery = true;
++        } else {
++            self.gallery = false;
++            // A look at one of several selected files keeps the selection
++            let before = std::mem::take(&mut self.gallery_selection);
++            let was_selected = |item: &crate::item::Item| {
++                item.location_opt
++                    .as_ref()
++                    .is_some_and(|location| before.contains(location))
++            };
++            let items = self.items_opt.iter_mut().flatten();
++            let items: Vec<_> = items.collect();
++            if self
++                .select_focus
++                .and_then(|index| items.get(index))
++                .is_some_and(|item| was_selected(item))
++            {
++                for item in items {
++                    item.state.selected = was_selected(item);
++                }
++            }
++        }
++    }
++
++    /// In the preview, the keys that jump go to pictures only.
++    pub(super) fn gallery_jump(&self, message: Message) -> Message {
++        if !self.gallery {
++            return message;
++        }
++        let items = self.gallery_items();
++        let Some(last) = items.len().checked_sub(1) else {
++            return message;
++        };
++        let current = items
++            .iter()
++            .position(|(index, _)| Some(*index) == self.select_focus)
++            .unwrap_or(0);
++        let page = self.strip_items().0.len();
++        let target = match message {
++            Message::SelectFirst => 0,
++            Message::SelectLast => last,
++            Message::ItemPageUp => current.saturating_sub(page),
++            Message::ItemPageDown => (current + page).min(last),
++            _ => return message,
++        };
++        Message::GallerySelect(items[target].0)
++    }
++
+     /// Puts the preview over the files, so they keep their scroll position.
+     pub(super) fn with_gallery<'a>(&'a self, files: Element<'a, Message>) -> Element<'a, Message> {
+         let mut layers = stack![files];
+@@ -165,23 +236,22 @@ impl Tab {
+                 .style(text_editor_class)
+                 .into(),
+             thumbnail => {
+-                let decoded = path.and_then(|path| self.large_image_manager.get_decoded(path));
++                let decoded = path.and_then(|path| self.large_image_manager.decoded(path));
+                 // The thumbnail stands in until the picture is there, at the same size
+-                let handle = match (decoded, thumbnail) {
+-                    (Some(handle), _) | (None, Some(ItemThumbnail::Image(handle, _))) => handle,
++                let (handle, dimensions) = match (decoded, thumbnail) {
++                    (Some(decoded), _) => (&decoded.handle, Some(decoded.dimensions)),
++                    (None, Some(ItemThumbnail::Image(handle, dimensions))) => (handle, *dimensions),
+                     _ => return None,
+                 };
+                 let mut picture =
+                     widget::container(crate::load_image::loaded_image(handle.clone()).fill());
+-                if let Some((width, height)) =
+-                    path.and_then(|path| self.large_image_manager.dimensions(path))
+-                {
++                if let Some((width, height)) = dimensions {
+                     picture = picture.max_width(width as f32).max_height(height as f32);
+                 }
+-                match path.and_then(|path| self.large_image_manager.get_error(path)) {
++                match path.and_then(|path| self.large_image_manager.error(path)) {
+                     Some(error) => widget::column::with_children([
+                         picture.into(),
+-                        widget::text::caption(error.as_str()).into(),
++                        widget::text::caption(error).into(),
+                     ])
+                     .align_x(Alignment::Center)
+                     .into(),
+diff --git a/src/tab/marks.rs b/src/tab/marks.rs
+index b60f02c..9a193b7 100644
+--- a/src/tab/marks.rs
++++ b/src/tab/marks.rs
+@@ -32,12 +32,6 @@ impl Marks {
+         }
+     }
+ 
+-    fn moved(&mut self, moved: &[PathBuf], skipped: &[PathBuf]) {
+-        self.paths.retain(|path| {
+-            skipped.contains(path) || !moved.iter().any(|moved| path.starts_with(moved))
+-        });
+-    }
+-
+     /// Another folder has to show everything, or the user could not browse on.
+     pub(super) fn leave_folder(&mut self) {
+         self.only = false;
+@@ -81,8 +75,9 @@ impl Tab {
+             .items_opt
+             .iter()
+             .flatten()
+-            .filter(|item| item.state.selected)
+-            .filter_map(|item| item.path_opt().cloned())
++            .enumerate()
++            .filter(|(index, item)| self.acts_on(*index, item))
++            .filter_map(|(_, item)| item.path_opt().cloned())
+             .collect();
+         if !self.can_mark() || paths.is_empty() {
+             return;
+@@ -135,15 +130,75 @@ impl Tab {
+         }
+     }
+ 
+-    /// Forgets the marks of files that an operation moved away, except for those it skipped.
+-    pub fn marks_moved(&mut self, moved: &[PathBuf], skipped: &[PathBuf]) {
+-        if !moved.is_empty() && !self.marks.paths.is_empty() {
+-            self.change_marks(|marks| marks.moved(moved, skipped));
++    /// The marked files that are among `paths`, or in a folder that is.
++    pub fn marks_in(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
++        let is_in = |mark: &&PathBuf| paths.iter().any(|path| mark.starts_with(path));
++        self.marks.paths.iter().filter(is_in).cloned().collect()
++    }
++
++    pub fn drop_marks(&mut self, gone: &[PathBuf]) {
++        if gone.iter().any(|path| self.marks.contains(path)) {
++            self.change_marks(|marks| marks.paths.retain(|path| !gone.contains(path)));
++        }
++    }
++
++    /// A renamed file stays marked, and so do the files in a renamed folder.
++    pub fn rename_marks(&mut self, from: &Path, to: &Path) {
++        let paths = std::mem::take(&mut self.marks.paths);
++        self.marks.paths = paths
++            .into_iter()
++            .map(|path| match path.strip_prefix(from) {
++                Ok(rest) if rest.as_os_str().is_empty() => to.to_path_buf(),
++                Ok(rest) => to.join(rest),
++                Err(_) => path,
++            })
++            .collect();
++    }
++
++    /// Whether an action on the selected files may take this one: only files the user can see, and in the
++    /// preview only the one it shows.
++    pub(super) fn acts_on(&self, index: usize, item: &Item) -> bool {
++        item.state.selected
++            && self.is_shown(item)
++            && (!self.gallery || self.select_focus == Some(index))
++    }
++
++    /// Takes everything out of the selection that actions may not take.
++    pub(super) fn trim_selection(&mut self) {
++        if self.marks.only || self.gallery {
++            let mut items = self.items_opt.take();
++            for (index, item) in items.iter_mut().flatten().enumerate() {
++                item.state.selected = if self.gallery {
++                    self.select_focus == Some(index)
++                } else {
++                    self.acts_on(index, item)
++                };
++            }
++            self.items_opt = items;
+         }
+     }
+ 
++    /// Whether one of `paths` is in this folder.
++    pub(super) fn has_any(&self, paths: &[PathBuf]) -> bool {
++        let mut items = self.items_opt.iter().flatten();
++        items.any(|item| item.path_opt().is_some_and(|path| paths.contains(path)))
++    }
++
++    /// Shows all files again when one of `paths` is hidden here, such as files that were just pasted.
++    pub(super) fn reveal(&mut self, paths: &[PathBuf]) {
++        let mut items = self.items_opt.iter().flatten();
++        if items.any(|item| {
++            !self.is_marked(item) && item.path_opt().is_some_and(|path| paths.contains(path))
++        }) {
++            self.marks.only = false;
++        }
++    }
++
++    /// The marked files, without those that go along in a marked folder.
+     pub(super) fn marked_paths(&self) -> Vec<PathBuf> {
+-        self.marks.paths.iter().cloned().collect()
++        let is_inside = |path: &&PathBuf| path.ancestors().skip(1).any(|it| self.marks.contains(it));
++        let paths = self.marks.paths.iter();
++        paths.filter(|path| !is_inside(path)).cloned().collect()
+     }
+ 
+     /// Puts the sign of a marked file on its picture.
+@@ -259,15 +314,4 @@ mod tests {
+             paths(&["/b/2"])
+         );
+     }
+-
+-    #[test]
+-    fn moved_files_lose_their_mark_and_skipped_ones_keep_it() {
+-        let mut marks = Marks::default();
+-        marks.toggle(paths(&["/a/1", "/a/2", "/b/in/3", "/b2/4"]));
+-        marks.moved(&paths(&["/a/1", "/a/2", "/b"]), &paths(&["/a/2"]));
+-        assert_eq!(
+-            marks.paths.into_iter().collect::<Vec<_>>(),
+-            paths(&["/a/2", "/b2/4"])
+-        );
+-    }
+ }

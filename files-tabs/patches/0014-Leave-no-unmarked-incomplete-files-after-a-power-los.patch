@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sun, 13 Dec 2026 00:14:01 +0100
-Subject: [PATCH 14/15] Leave no unmarked incomplete files after a power loss
+Subject: [PATCH 14/20] Leave no unmarked incomplete files after a power loss
  or a missing drive
 
 - Write the log of a transfer to the disk once a second, and recognize an incomplete file it does not name.
@@ -12,10 +12,10 @@ Subject: [PATCH 14/15] Leave no unmarked incomplete files after a power loss
 - Empty the log of a finished transfer.
 
 diff --git a/src/app.rs b/src/app.rs
-index 3b6b2e4..f382f02 100644
+index 435ee7d..3ce9f6b 100644
 --- a/src/app.rs
 +++ b/src/app.rs
-@@ -3549,7 +3549,10 @@ impl Application for App {
+@@ -3539,7 +3539,10 @@ impl Application for App {
                              }
                          }
                          DialogPage::ExtractPassword { id, password } => {
@@ -28,10 +28,10 @@ index 3b6b2e4..f382f02 100644
                                  Operation::Extract { to, paths, .. } => Operation::Extract {
                                      to: to.clone(),
 diff --git a/src/operation/recursive.rs b/src/operation/recursive.rs
-index 30560bf..1725169 100644
+index 282b18d..b832020 100644
 --- a/src/operation/recursive.rs
 +++ b/src/operation/recursive.rs
-@@ -357,6 +357,7 @@ impl Context {
+@@ -354,6 +354,7 @@ impl Context {
              .meter(|meter| meter.set_total(total_bytes, total_files, verify));
  
          let mut cleaning_up = false;
@@ -39,7 +39,7 @@ index 30560bf..1725169 100644
          let total_ops = ops.len();
          self.in_turn = meeting_sources(&ops);
          let items: HashSet<PathBuf> = self.op_sel.ignored.iter().cloned().collect();
-@@ -396,7 +397,21 @@ impl Context {
+@@ -390,7 +391,21 @@ impl Context {
                  total_bytes: None,
              };
              (self.on_progress)(op, &progress);
@@ -62,7 +62,7 @@ index 30560bf..1725169 100644
                  log::warn!(
                      "failed to {:?} {} to {}: {err}",
                      op.kind,
-@@ -539,6 +554,19 @@ impl Context {
+@@ -542,6 +557,19 @@ impl Context {
              op.skipped.normal.set(true);
              return Ok(ControlFlow::Break(OpResult::skip()));
          }
@@ -82,7 +82,7 @@ index 30560bf..1725169 100644
          let replace_result = match self.replace_result_opt {
              Some(result) => result,
              None => (self.on_replace)(op, self.remaining_conflicts).await,
-@@ -976,7 +1004,12 @@ impl Op {
+@@ -979,7 +1007,12 @@ impl Op {
              && let Some(transfer) = ctx.controller.transfer()
          {
              let created = file.metadata().await.and_then(|data| data.created());
@@ -96,7 +96,7 @@ index 30560bf..1725169 100644
          }
  
          let from_file = from_file_open_result?;
-@@ -1094,6 +1127,9 @@ impl Op {
+@@ -1097,6 +1130,9 @@ impl Op {
              if current.duration_since(last_progress_update).as_millis() > 49 {
                  last_progress_update = current;
                  (ctx.on_progress)(self, &progress);
@@ -106,7 +106,7 @@ index 30560bf..1725169 100644
  
                  // Also check if the progress was cancelled.
                  if let Err(state) = ctx.controller.check().await {
-@@ -1154,7 +1190,7 @@ impl Op {
+@@ -1157,7 +1193,7 @@ impl Op {
          ctx.created = true;
          if let Some(transfer) = ctx.controller.transfer() {
              // gio makes its own file

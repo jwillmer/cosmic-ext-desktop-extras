@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 16:15:38 +0100
-Subject: [PATCH 03/15] Run long file operations one after the other
+Subject: [PATCH 03/20] Run long file operations one after the other
 
 Copies, moves between file systems, compressing and extracting wait for their turn instead of
 running at once. A waiting operation can be started by hand or cancelled.
@@ -33,7 +33,7 @@ index 4400c08..3b34de3 100644
  complete = Complete
  compressing = Compressing {$items} {$items ->
 diff --git a/src/app.rs b/src/app.rs
-index 359d481..9fd8e46 100644
+index 14e2140..3c07d99 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -74,8 +74,8 @@ use crate::mounter::{
@@ -179,7 +179,7 @@ index 359d481..9fd8e46 100644
              progress_operations: BTreeSet::new(),
              complete_operations: BTreeMap::new(),
              failed_operations: BTreeMap::new(),
-@@ -4104,6 +4146,7 @@ impl Application for App {
+@@ -4094,6 +4136,7 @@ impl Application for App {
                  self.clipboard_cache = cache;
              }
              Message::PendingCancel(id) => {
@@ -187,7 +187,7 @@ index 359d481..9fd8e46 100644
                  if let Some((_, controller)) = self.pending_operations.get(&id) {
                      controller.cancel();
                      self.progress_operations.remove(&id);
-@@ -4111,6 +4154,7 @@ impl Application for App {
+@@ -4101,6 +4144,7 @@ impl Application for App {
              }
              Message::PendingCancelAll => {
                  for (id, (_, controller)) in &self.pending_operations {
@@ -195,7 +195,7 @@ index 359d481..9fd8e46 100644
                      controller.cancel();
                      self.progress_operations.remove(id);
                  }
-@@ -4131,6 +4175,9 @@ impl Application for App {
+@@ -4121,6 +4165,9 @@ impl Application for App {
                  ]);
              }
              Message::PendingPause(id, pause) => {
@@ -205,7 +205,7 @@ index 359d481..9fd8e46 100644
                  if let Some((_, controller)) = self.pending_operations.get(&id) {
                      if pause {
                          controller.pause();
-@@ -4140,10 +4187,10 @@ impl Application for App {
+@@ -4130,10 +4177,10 @@ impl Application for App {
                  }
              }
              Message::PendingPauseAll(pause) => {
@@ -218,21 +218,7 @@ index 359d481..9fd8e46 100644
                          controller.unpause();
                      }
                  }
-@@ -4766,9 +4813,10 @@ impl Application for App {
-                             for path in &*recently_trashed {
-                                 for item in &items {
-                                     if let ItemMetadata::Trash { ref entry, .. } = item.metadata
--                                        && &entry.original_path == path {
--                                            paths.push(entry.clone());
--                                        }
-+                                        && &entry.original_path == path
-+                                    {
-+                                        paths.push(entry.clone());
-+                                    }
-                                 }
-                             }
-                         }
-@@ -6983,6 +7031,15 @@ impl Application for App {
+@@ -6969,6 +7016,15 @@ impl Application for App {
      }
  }
  
@@ -281,10 +267,10 @@ index 691316c..053d638 100644
      }
  
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index 2f681d9..cf5358e 100644
+index b5257d9..64e1f75 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
-@@ -23,6 +23,9 @@ pub mod controller;
+@@ -24,6 +24,9 @@ pub mod controller;
  pub use notifiers::*;
  mod notifiers;
  
@@ -294,7 +280,7 @@ index 2f681d9..cf5358e 100644
  pub use self::reader::OpReader;
  pub mod reader;
  
-@@ -498,6 +501,7 @@ impl Operation {
+@@ -501,6 +504,7 @@ impl Operation {
              ControllerState::Paused => fl!("progress-paused", percent = percent),
              ControllerState::Cancelled => fl!("progress-cancelled", percent = percent),
              ControllerState::Failed => fl!("progress-failed", percent = percent),

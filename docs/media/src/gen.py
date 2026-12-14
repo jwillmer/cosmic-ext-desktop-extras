@@ -1164,6 +1164,57 @@ def folder_icon():
     s = svg(W, H, b, (), wall=True, title="COSMIC Files on the home folder in grid view: Desktop, Documents, Downloads, Music, Pictures and Videos with their own icons, and projects with the code folder icon from its .directory file, also in the sidebar")
     return s.replace("<defs>", "<defs>" + syms, 1)
 
+def photo_preview():
+    """The preview of COSMIC Files in a folder of photos: the header and location bar stay, the selected
+    picture is large, its neighbours are in the strip, two are marked, and the bar of the marks is below."""
+    W, H = 1000, 640
+    b = f'<rect width="{W}" height="{H}" fill="#1b1b1b"/>'
+    for i, s in enumerate(("File", "Edit", "View", "Sort")): b += t(56 + i * 58, 34, s, 13.5, ACC_TXT, 500)
+    b += f'<path d="M{W-96} 34h10M{W-30} 24l10 10M{W-20} 24l-10 10" stroke="{TXT}" stroke-width="1.7" stroke-linecap="round"/><rect x="{W-63}" y="24" width="10" height="10" rx="2" fill="none" stroke="{TXT}" stroke-width="1.6"/>'
+    b += f'<path d="M22 24h14M22 29h14M22 34h14" stroke="{ACC_TXT}" stroke-width="1.6" stroke-linecap="round"/>'
+    arrow = 'fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'
+    b += "".join(t(x, 72, s, 14, ACC_TXT, w) for x, s, w in ((56, "Home", 400), (120, "Pictures", 400), (201, "Summer", 700)))
+    b += "".join(f'<path d="M{x} 63l4 4-4 4" stroke="{TXT}" {arrow}/>' for x in (104, 186))
+    b += f'<path d="M20 84h{W-40}" stroke="{ACC_TXT}" stroke-opacity=".8"/>'
+    def scene(kind, x, y, w, h, n):
+        """A simple landscape, w x h."""
+        sky, far, near, sun = {"sea": ("#8ecae6", "#219ebc", "#f2cc8f", .72), "hills": ("#f6bd60", "#84a59d", "#4d7c6f", .25),
+                               "alps": ("#a9c9e8", "#7086a8", "#3d5a80", .8), "dusk": ("#e76f51", "#6d597a", "#355070", .5),
+                               "field": ("#bde0fe", "#a7c957", "#6a994e", .3)}[kind]
+        g = f'<clipPath id="ph{n}"><rect width="{w}" height="{h}"/></clipPath><g clip-path="url(#ph{n})"><rect width="{w}" height="{h}" fill="{sky}"/>'
+        g += f'<circle cx="{w*sun:.0f}" cy="{h*.28:.0f}" r="{min(w,h)*.1:.0f}" fill="#fff4d6"/>'
+        if kind == "sea":
+            g += f'<rect y="{h*.5:.0f}" width="{w}" height="{h*.5:.0f}" fill="{far}"/><path d="M0 {h*.8:.0f}Q{w*.35:.0f} {h*.68:.0f} {w} {h*.86:.0f}V{h}H0z" fill="{near}"/>'
+        elif kind == "alps":
+            g += f'<path d="M0 {h*.75:.0f}L{w*.22:.0f} {h*.35:.0f}L{w*.4:.0f} {h*.6:.0f}L{w*.62:.0f} {h*.22:.0f}L{w} {h*.7:.0f}V{h}H0z" fill="{far}"/><path d="M{w*.62:.0f} {h*.22:.0f}L{w*.53:.0f} {h*.37:.0f}L{w*.6:.0f} {h*.34:.0f}L{w*.66:.0f} {h*.4:.0f}L{w*.72:.0f} {h*.35:.0f}z" fill="#fff"/><path d="M0 {h*.82:.0f}Q{w*.5:.0f} {h*.66:.0f} {w} {h*.84:.0f}V{h}H0z" fill="{near}"/>'
+        else:
+            g += f'<path d="M0 {h*.6:.0f}Q{w*.3:.0f} {h*.42:.0f} {w*.6:.0f} {h*.58:.0f}T{w} {h*.52:.0f}V{h}H0z" fill="{far}"/><path d="M0 {h*.8:.0f}Q{w*.45:.0f} {h*.62:.0f} {w} {h*.82:.0f}V{h}H0z" fill="{near}"/>'
+        return f'<g transform="translate({x},{y})">{g}</g></g>'
+    def check(x, y, col=ACC_TXT, tick="#10202e"):
+        return f'<circle cx="{x}" cy="{y}" r="8" fill="{col}"/><path d="M{x-3.5} {y}l2.5 2.500 4.500-5" stroke="{tick}" {arrow}/>'
+    # name, mark, place in the folder, close
+    b += t(20, 110, "IMG_0214.jpg", 14, TXT, 700)
+    b += f'<rect x="{W-202}" y="98" width="16" height="16" rx="4" fill="{ACC_TXT}"/><path d="M{W-198} 106l3 3 5-6" stroke="#10202e" {arrow}/>' + t(W - 178, 111, "Marked", 14) + t(W - 112, 111, "14 / 120", 14)
+    b += f'<path d="M{W-32} 102l8 8M{W-24} 102l-8 8" stroke="{TXT}" {arrow}/>'
+    b += scene("alps", 212, 126, 576, 348, 0)
+    b += f'<path d="M34 294l-6 6 6 6M{W-34} 294l6 6-6 6" stroke="{TXT}" {arrow}/>'
+    # the strip
+    kinds = [("sea", 0), ("sea", 1), ("hills", 0), ("field", 0), ("alps", 1), ("dusk", 0), ("hills", 0), ("field", 0), ("sea", 0)]
+    cell = 96
+    for i, (kind, marked) in enumerate(kinds):
+        x = (W - cell * 9 + 8) // 2 + i * cell; on = i == 4
+        if on: b += f'<rect x="{x-4}" y="482" width="96" height="80" rx="8" fill="{ACC_TXT}"/>'
+        tall = i in (2, 7)
+        b += scene(kind, x + (20 if tall else 0), 488 if tall else 494, 48 if tall else 88, 68 if tall else 56, i + 1)
+        if marked: b += check(x + 6, 492)
+    # what can be done with the marked ones
+    b += f'<rect x="12" y="580" width="{W-24}" height="48" rx="8" fill="#262626"/>' + t(28, 609, "12 marked", 14)
+    b += f'<rect x="112" y="596" width="16" height="16" rx="4" fill="none" stroke="{MUTED}" stroke-width="1.5"/>' + t(136, 609, "Show only marked", 14)
+    for x, w, s in ((270, 92, "Copy to..."), (372, 96, "Move to...")):
+        b += f'<rect x="{x}" y="588" width="{w}" height="32" rx="16" fill="#454545"/>' + t(x + w / 2, 609, s, 14, TXT, 500, anchor="middle")
+    b += t(488, 609, "Clear marks", 14, ACC_TXT, 500)
+    return svg(W, H, b, (), title="The preview in COSMIC Files: a large photo, its neighbours in a strip below with the current one highlighted and two marked, and a bar to show, copy or move the 12 marked files")
+
 def transfers():
     W, H = 1000, 560
     LINE = 'stroke="#ffffff" stroke-opacity=".1"'
@@ -1244,4 +1295,4 @@ write("text-editor.svg", texteditor()); write("text-editor-changes.svg", changes
 write("text-editor-slash.svg", slash()); write("text-editor-markdown.svg", mdedit()); write("taskbar-pin.svg", wspin())
 write("text-editor-hero.svg", editor_hero()); write("taskbar-vertical.svg", vertical())
 write("text-editor-find.svg", find()); write("text-editor-find-all.svg", find_all()); write("text-editor-find-in-files.svg", find_files())
-write("files-folder-icon.svg", folder_icon()); write("files-transfers.svg", transfers()); write("files-dialogs.svg", transfer_dialogs())
+write("files-folder-icon.svg", folder_icon()); write("files-transfers.svg", transfers()); write("files-photos.svg", photo_preview()); write("files-dialogs.svg", transfer_dialogs())

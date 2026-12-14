@@ -1,0 +1,348 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Mon, 14 Dec 2026 13:11:22 +0100
+Subject: [PATCH 19/20] Ask before files that are moved together replace each
+ other
+
+Files of the same name from several folders, for example search results, were renamed at the same time
+and the last one won. They now go the long way, which asks and can keep both. "Replace all" is only
+meant for files that were there before. A move also works on drives without hard links, such as FAT.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01BLrpLkndwxKjd3B6EqWDmv
+
+diff --git a/src/app.rs b/src/app.rs
+index 61ca81e..54503ca 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -6900,8 +6900,17 @@ impl Application for App {
+                             )),
+                         )
+                         .tertiary_action(
+-                            widget::button::text(fl!("cancel"))
+-                                .on_press(Message::ReplaceResult(ReplaceResult::Cancel)),
++                            widget::row::with_children([
++                                widget::button::text(fl!("cancel"))
++                                    .on_press(Message::ReplaceResult(ReplaceResult::Cancel))
++                                    .into(),
++                                widget::button::text(fl!("keep-both"))
++                                    .on_press(Message::ReplaceResult(ReplaceResult::KeepBoth(
++                                        *apply_to_all,
++                                    )))
++                                    .into(),
++                            ])
++                            .spacing(space_xxs),
+                         )
+                 } else {
+                     dialog
+@@ -6911,7 +6920,7 @@ impl Application for App {
+                         )
+                         .tertiary_action(
+                             widget::button::text(fl!("keep-both"))
+-                                .on_press(Message::ReplaceResult(ReplaceResult::KeepBoth)),
++                                .on_press(Message::ReplaceResult(ReplaceResult::KeepBoth(false))),
+                         )
+                 }
+             }
+diff --git a/src/operation/mod.rs b/src/operation/mod.rs
+index d048007..a1c4f42 100644
+--- a/src/operation/mod.rs
++++ b/src/operation/mod.rs
+@@ -1,6 +1,7 @@
+ use compio::runtime::JoinError;
+ use cosmic::iced::futures::channel::mpsc::Sender;
+ use cosmic::iced::futures::{self, SinkExt, StreamExt, stream};
++use std::collections::HashMap;
+ use std::fmt::{self, Display, Formatter};
+ use std::fs;
+ use std::io::{self, Read, Write};
+@@ -92,7 +93,7 @@ fn get_directory_name(file_name: &str) -> &str {
+ #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+ pub enum ReplaceResult {
+     Replace(bool),
+-    KeepBoth,
++    KeepBoth(bool),
+     Skip(bool),
+     Cancel,
+     /// The window closed before the user answered.
+@@ -165,10 +166,18 @@ async fn copy_or_move(
+             transfer.set_pairs(&from_to_pairs);
+         }
+ 
++        // Files of the same name from several folders would replace each other: all renames start at once.
++        // They go the long way, which asks.
++        let (meeting, from_to_pairs) = if matches!(method, Method::Move { .. }) && !is_continued {
++            split_meeting_pairs(from_to_pairs)
++        } else {
++            (Vec::new(), from_to_pairs)
++        };
++
+         // Attempt quick and simple renames
+         //TODO: allow rename to be used for directories in recursive context?
+ 
+-        let from_to_pairs: Vec<(PathBuf, PathBuf)> =
++        let mut from_to_pairs: Vec<(PathBuf, PathBuf)> =
+             if matches!(method, Method::Move { .. }) && !is_continued {
+                 from_to_pairs
+                     .into_iter()
+@@ -209,6 +218,7 @@ async fn copy_or_move(
+             } else {
+                 from_to_pairs
+             };
++        from_to_pairs.extend(meeting);
+ 
+         let mut context = Context::new(controller.clone());
+ 
+@@ -270,6 +280,17 @@ async fn copy_or_move(
+     .map_err(wrap_compio_spawn_error)?
+ }
+ 
++type Pairs = Vec<(PathBuf, PathBuf)>;
++
++/// Splits off the pairs whose target is also the target of another pair.
++fn split_meeting_pairs(pairs: Pairs) -> (Pairs, Pairs) {
++    let mut counts: HashMap<String, usize> = HashMap::new();
++    for (_, to) in &pairs {
++        *counts.entry(recursive::same_name(to)).or_default() += 1;
++    }
++    pairs.into_iter().partition(|(_, to)| counts[&recursive::same_name(to)] > 1)
++}
++
+ pub const SYNC_BATCH: usize = 64;
+ 
+ /// Sync file descriptor wrappers to disk.
+@@ -1459,6 +1480,101 @@ mod tests {
+     use crate::app::{DialogPage, Message};
+     use crate::fl;
+ 
++    /// Files of the same name from two folders must not replace each other without a question.
++    #[test(compio::test)]
++    async fn moving_files_of_the_same_name_asks() {
++        let dir = tempdir().unwrap();
++        let path = |name: &str| dir.path().join(name);
++        for name in ["a", "b", "c"] {
++            fs::create_dir(path(name)).unwrap();
++        }
++        fs::write(path("a/photo.jpg"), "first").unwrap();
++        fs::write(path("b/photo.jpg"), "second").unwrap();
++        fs::write(path("a/other.jpg"), "other").unwrap();
++
++        let (tx, mut rx) = mpsc::channel(1);
++        let paths = vec![path("a/photo.jpg"), path("b/photo.jpg"), path("a/other.jpg")];
++        let to = path("c");
++        let run = async move {
++            Operation::Move {
++                paths,
++                to,
++                cross_device_copy: false,
++            }
++            .perform(&sync::Mutex::new(tx).into(), Controller::default())
++            .await
++        };
++        let answer = async move {
++            let mut questions = 0;
++            while let Some(msg) = rx.next().await {
++                if let Message::DialogPush(DialogPage::Replace { tx, .. }, _) = msg {
++                    questions += 1;
++                    tx.send(ReplaceResult::KeepBoth(false)).await.unwrap();
++                }
++            }
++            questions
++        };
++        let (result, questions) = future::join(run, answer).await;
++        result.unwrap();
++
++        assert_eq!(questions, 1);
++        let mut moved: Vec<_> = fs::read_dir(path("c"))
++            .unwrap()
++            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
++            .collect();
++        moved.sort();
++        assert_eq!(moved, ["first", "other", "second"]);
++    }
++
++    /// "Replace all" is the answer for the files that were there before, not for those that come together.
++    #[test(compio::test)]
++    async fn replace_all_spares_files_that_were_moved_together() {
++        let dir = tempdir().unwrap();
++        let path = |name: &str| dir.path().join(name);
++        for name in ["a", "b", "c"] {
++            fs::create_dir(path(name)).unwrap();
++        }
++        for name in ["a/x", "a/p", "b/p", "c/x"] {
++            fs::write(path(name), name).unwrap();
++        }
++        let (tx, mut rx) = mpsc::channel(1);
++        let (paths, to) = (vec![path("a/x"), path("a/p"), path("b/p")], path("c"));
++        let run = async move {
++            Operation::Move {
++                paths,
++                to,
++                cross_device_copy: false,
++            }
++            .perform(&sync::Mutex::new(tx).into(), Controller::default())
++            .await
++        };
++        let answer = async move {
++            let mut counts = Vec::new();
++            while let Some(msg) = rx.next().await {
++                if let Message::DialogPush(
++                    DialogPage::Replace {
++                        tx, conflict_count, ..
++                    },
++                    _,
++                ) = msg
++                {
++                    counts.push(conflict_count);
++                    tx.send(ReplaceResult::Replace(true)).await.unwrap();
++                }
++            }
++            counts
++        };
++        let (result, counts) = future::join(run, answer).await;
++        result.unwrap();
++        assert_eq!(counts, [2]);
++        let mut moved: Vec<_> = fs::read_dir(path("c"))
++            .unwrap()
++            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
++            .collect();
++        moved.sort();
++        assert_eq!(moved, ["a/p", "a/x", "b/p"]);
++    }
++
+     /// Simple wrapper around `[Operation::Copy]`
+     pub async fn operation_copy(
+         paths: Vec<PathBuf>,
+diff --git a/src/operation/recursive.rs b/src/operation/recursive.rs
+index 6bce841..9abfd08 100644
+--- a/src/operation/recursive.rs
++++ b/src/operation/recursive.rs
+@@ -139,6 +139,8 @@ pub struct Context {
+     ready: HashMap<PathBuf, SmallCopy>,
+     /// Sources that must wait for their turn, see `meeting_sources`.
+     in_turn: HashSet<PathBuf>,
++    /// Targets this run wrote, by `same_name`. "Replace all" is not meant for them.
++    written: HashSet<String>,
+     disks: Arc<Disks>,
+ }
+ 
+@@ -170,6 +172,7 @@ impl Context {
+             created: false,
+             ready: HashMap::new(),
+             in_turn: HashSet::new(),
++            written: HashSet::new(),
+             disks: Arc::default(),
+         }
+     }
+@@ -219,6 +222,7 @@ impl Context {
+         .await
+         .map_err(|_| OperationError::from_err("failed to prepare", &self.controller))?;
+         let mut conflicts = 0;
++        let mut targets = HashSet::new();
+         for (from_parent, to_parent) in from_to_pairs {
+             self.controller
+                 .check()
+@@ -332,7 +336,9 @@ impl Context {
+                     dirty_dirs.insert(parent.to_path_buf());
+                 }
+                 // Count potential conflicts (files that would need replacement)
+-                if !is_new && !matches!(op.kind, OpKind::Mkdir) && op.to.is_file() {
++                if !matches!(op.kind, OpKind::Mkdir)
++                    && (!targets.insert(same_name(&op.to)) || (!is_new && op.to.is_file()))
++                {
+                     conflicts += 1;
+                 }
+                 ops.push(op);
+@@ -420,6 +426,9 @@ impl Context {
+                 )
+             })?;
+             let OpResult { flow, sync_file } = result;
++            if flow == OpFlow::Continue && self.in_turn.contains(&op.from) && !op.is_cleanup {
++                self.written.insert(same_name(&op.to));
++            }
+             if is_file {
+                 let worked = flow == OpFlow::Continue && !self.reused;
+                 self.controller
+@@ -573,6 +582,10 @@ impl Context {
+             }
+         }
+         let replace_result = match self.replace_result_opt {
++            // The other file came with this one, and its original will be gone
++            Some(ReplaceResult::Replace(_)) if self.written.contains(&same_name(&op.to)) => {
++                ReplaceResult::KeepBoth(false)
++            }
+             Some(result) => result,
+             None => (self.on_replace)(op, self.remaining_conflicts).await,
+         };
+@@ -585,10 +598,17 @@ impl Context {
+                 compio::fs::remove_file(&op.to).await?;
+                 Ok(ControlFlow::Continue(op.to.clone()))
+             }
+-            ReplaceResult::KeepBoth => match op.to.parent() {
+-                Some(to_parent) => Ok(ControlFlow::Continue(copy_unique_path(&op.from, to_parent))),
+-                None => Err(format!("failed to get parent of {}", op.to.display()).into()),
+-            },
++            ReplaceResult::KeepBoth(apply_to_all) => {
++                if apply_to_all {
++                    self.replace_result_opt = Some(replace_result);
++                }
++                match op.to.parent() {
++                    Some(to_parent) => {
++                        Ok(ControlFlow::Continue(copy_unique_path(&op.from, to_parent)))
++                    }
++                    None => Err(format!("failed to get parent of {}", op.to.display()).into()),
++                }
++            }
+             ReplaceResult::Skip(apply_to_all) => {
+                 if apply_to_all {
+                     self.replace_result_opt = Some(replace_result);
+@@ -769,13 +789,23 @@ impl Op {
+                         #[cfg(unix)]
+                         const EXDEV: i32 = libc::EXDEV as _;
+ 
+-                        if err.raw_os_error() == Some(EXDEV) {
+-                            if cross_device_copy {
++                        // FAT, exFAT and some network drives have no hard links
++                        #[cfg(unix)]
++                        let no_links = matches!(
++                            err.raw_os_error(),
++                            Some(libc::EPERM | libc::EOPNOTSUPP | libc::ENOSYS | libc::EMLINK)
++                        );
++                        #[cfg(not(unix))]
++                        let no_links = false;
++
++                        let is_other_device = err.raw_os_error() == Some(EXDEV);
++                        if is_other_device || no_links {
++                            if is_other_device && cross_device_copy {
+                                 // Do not clean up if cross_device_copy is set
+                                 self.skipped.cleanup.set(true);
+                             }
+ 
+-                            // Try standard copy if hard link fails with cross device error
++                            // Try standard copy if a hard link is not possible
+                             return self.run_inner_copy(ctx, progress).await;
+                         }
+                         return Err(err.into());
+@@ -1324,6 +1354,11 @@ impl Op {
+     }
+ }
+ 
++/// The same for names that can be one file: some file systems do not tell upper and lower case apart.
++pub(super) fn same_name(path: &std::path::Path) -> String {
++    path.to_string_lossy().to_lowercase()
++}
++
+ /// Sources that are copied twice, or whose target has the same name as another one. Search results
+ /// can contain a folder and a file in it, or files of the same name from several folders.
+ fn meeting_sources(ops: &[Op]) -> HashSet<PathBuf> {
+@@ -1337,9 +1372,7 @@ fn meeting_sources(ops: &[Op]) -> HashSet<PathBuf> {
+         if !sources.insert(&op.from) {
+             meeting.insert(op.from.clone());
+         }
+-        // Some file systems do not tell upper and lower case apart
+-        let name = op.to.to_string_lossy().to_lowercase();
+-        if let Some(other) = targets.insert(name, &op.from) {
++        if let Some(other) = targets.insert(same_name(&op.to), &op.from) {
+             meeting.insert(other.clone());
+             meeting.insert(op.from.clone());
+         }

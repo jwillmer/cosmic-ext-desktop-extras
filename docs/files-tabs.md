@@ -1,4 +1,4 @@
-# Patched Files: tab counts, transfer queue, 7z archives (technical)
+# Patched Files: tab counts, transfer queue, 7z archives, photo folders (technical)
 
 Patch for COSMIC Files. Each file manager writes its window title, tab count and the item count of
 the active tab to a file, so the [taskbar](taskbar.md) can show "N tabs" or "M items" for file
@@ -78,7 +78,7 @@ per started, finished or removed file, and per complete item). The process that 
 does not offer a transfer that is still running.
 
 - A file of 8 MiB or more is synced to the drive before it counts as finished. Smaller ones are
-  synced in groups of 256 or with the whole file system (see below), and read back from the drive and compared
+  synced in groups of 64 or with the whole file system (see below), and read back from the drive and compared
   on continue.
 - A move removes originals only after all copies and their folders are synced, and keeps an original that
   changed after it was copied.
@@ -123,6 +123,37 @@ of at most 256 files or 64 MiB.
 
 Through the real window. The share with 16 at a time: average and range of four runs each, taken in turns; the
 others: one run. For files this small the check costs little, because most of the time goes into creating them.
+
+## Photo folders
+
+`src/folder_view.rs` decides how a folder is shown: its own view, else the view of the nearest folder above that
+passes it on, else the photo view, else the default.
+
+- Views are saved in the state of Files (cosmic-config, `folder_views`), never in the folder. Only differences to
+  the default are kept, for the last 999 folders. The sorting was already saved per folder by COSMIC Files.
+- Each window is a process and the state is written as a whole, so the list is read again right before a change.
+- A photo folder has at least 3 pictures or videos, and they are more than half of its visible files. That is
+  decided when the folder is opened, not while files come and go.
+- From 192 px on, the grid is compact: pictures grow to fill the row, and a zoom step goes on until the number
+  of columns changes. The largest size is 512 px.
+
+`src/picture.rs` turns pictures upright by their EXIF orientation, for thumbnails and the preview. Thumbnails that an
+older version saved on their side are made again.
+
+The preview (`src/tab/gallery.rs`) is a layer over the files in the tab, so the grid keeps its position. It loads
+the current picture and one on each side in the background, two at a time and no larger than the window needs, and
+frees all others. Until a picture is there, its thumbnail stands in at the same size.
+
+Marks (`src/tab/marks.rs`) are paths, kept per tab and only in memory. A mark goes away when its file is moved or
+deleted, or is gone when its folder is read again.
+
+Two rules protect files:
+
+- An action takes only files the user sees (`Tab::acts_on`): marked ones while "Show only marked" is on, and in
+  the preview only the picture it shows.
+- Marked files from several folders can have the same name. Stock COSMIC Files renames all moved files at once, so
+  the last one replaced the others without a question. Such files now go the way that asks and can keep both.
+  "Replace" for all means files that were there before, never those that were moved together.
 
 ## Opening a window
 
@@ -195,7 +226,7 @@ not restart the panel and does not close file manager windows.
 
 ## Configuration
 
-See [the two settings](../files-tabs/README.md#settings).
+See [the settings](../files-tabs/README.md#settings).
 
 ## Limits
 

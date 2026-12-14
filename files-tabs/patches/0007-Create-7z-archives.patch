@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:03:40 +0100
-Subject: [PATCH 07/15] Create 7z archives
+Subject: [PATCH 07/20] Create 7z archives
 
 With compression level, password, hidden file names and split size. The archive is made in a hidden
 folder and moved when it is complete, so no existing file is changed and no partial one is left.
@@ -54,7 +54,7 @@ index 35bee2e..f09d5b8 100644
  copy-to-title = Select copy destination
  copy-to-button-label = Copy
 diff --git a/src/app.rs b/src/app.rs
-index 5ac96c6..9264b82 100644
+index d97caf4..7303f76 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -78,6 +78,7 @@ use crate::operation::{
@@ -100,7 +100,7 @@ index 5ac96c6..9264b82 100644
              Self::Tgz => ".tgz",
              Self::Zip => ".zip",
          }
-@@ -5867,7 +5882,7 @@ impl Application for App {
+@@ -5852,7 +5867,7 @@ impl Application for App {
                      let extension = archive_type.extension();
                      let name = format!("{name}{extension}");
                      let path = to.join(&name);
@@ -109,7 +109,7 @@ index 5ac96c6..9264b82 100644
                          dialog =
                              dialog.tertiary_action(widget::text::body(fl!("file-already-exists")));
                          None
-@@ -5880,7 +5895,9 @@ impl Application for App {
+@@ -5865,7 +5880,9 @@ impl Application for App {
                  };
  
                  let archive_types = ArchiveType::all();
@@ -120,7 +120,7 @@ index 5ac96c6..9264b82 100644
                  dialog = dialog
                      .primary_action(
                          widget::button::suggested(fl!("create"))
-@@ -5909,11 +5926,11 @@ impl Application for App {
+@@ -5894,11 +5911,11 @@ impl Application for App {
                                      )
                                      .into(),
                                  Element::from(widget::dropdown(
@@ -134,7 +134,7 @@ index 5ac96c6..9264b82 100644
                                      Message::DialogUpdate(DialogPage::Compress {
                                          paths: paths.clone(),
                                          to: to.clone(),
-@@ -5930,7 +5947,7 @@ impl Application for App {
+@@ -5915,7 +5932,7 @@ impl Application for App {
                          .spacing(space_xxs),
                      );
  
@@ -143,7 +143,7 @@ index 5ac96c6..9264b82 100644
                      let password_unwrapped = password.clone().unwrap_or_default();
                      dialog = dialog.control(widget::column::with_children([
                          widget::text::body(fl!("password")).into(),
-@@ -5950,6 +5967,23 @@ impl Application for App {
+@@ -5935,6 +5952,23 @@ impl Application for App {
                      ]));
                  }
  
@@ -168,10 +168,10 @@ index 5ac96c6..9264b82 100644
              }
              DialogPage::EmptyTrash => widget::dialog()
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index 335ce14..a0a0ebf 100644
+index ee4f8ce..919db70 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
-@@ -706,7 +706,11 @@ impl Operation {
+@@ -709,7 +709,11 @@ impl Operation {
      pub fn failed_text(&self, err: &str) -> String {
          match self {
              // The error says everything there is to know.
@@ -184,7 +184,7 @@ index 335ce14..a0a0ebf 100644
              _ => format!("{self:#?}\n{err}"),
          }
      }
-@@ -765,6 +769,21 @@ impl Operation {
+@@ -768,6 +772,21 @@ impl Operation {
  
          //TODO: IF ERROR, RETURN AN Operation THAT CAN UNDO THE CURRENT STATE
          let paths: Result<OperationSelection, OperationError> = match self {
@@ -206,7 +206,7 @@ index 335ce14..a0a0ebf 100644
              Self::Compress {
                  paths,
                  to,
-@@ -800,6 +819,7 @@ impl Operation {
+@@ -803,6 +822,7 @@ impl Operation {
                          }
  
                          match archive_type {
