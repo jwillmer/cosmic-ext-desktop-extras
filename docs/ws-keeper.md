@@ -37,12 +37,19 @@ compositor crash. User overview: [ws-keeper/README.md](../ws-keeper/README.md).
   starts it again after 10 s (it gives up after 6 failed starts within 2 minutes, e.g. after a
   logout, and starts again at the next login). It stops with the desktop session
   (`PartOf=graphical-session.target`) without writing pending changes.
+- The login restore is started by `graphical-session.target`. That target stays active when the
+  desktop is restarted while the user still has another login (a text console, ssh), so it starts
+  nothing then. When watch connects within 5 minutes after `cosmic-comp` started, it therefore
+  compares the last start of `ws-keeper-restore.service` with the compositor's start, and restarts
+  the service when it has not run for this desktop. It leaves a disabled service alone.
 - `ws-keeper save` writes one snapshot now, unless the windows did not change. The last 300
   snapshots are kept.
 - `ws-keeper restore` finds the start time of the running `cosmic-comp` and uses the newest
   snapshot from before it that has a window on workspace 2 or higher. Empty or unreadable
   snapshot files are skipped. It matches current windows to snapshot entries by app id and title
-  similarity (at least 0.75, best match first) and moves them, lowest target workspace first.
+  similarity (at least 0.75, best match first) and moves them, lowest target workspace first. Each
+  move finds its window by the `ext_foreign_toplevel_handle_v1` identifier, so windows with the same
+  title are all moved.
 - Titles are normalised before matching: app suffixes (" — Mozilla Firefox", " — COSMIC Terminal",
   " — Visual Studio Code"), leading counters like `(3)` and status marks are dropped.
 - Pins send an app's windows to a named workspace (see [Pins](#pins)). `ws-keeper watch` moves a
@@ -65,7 +72,7 @@ compositor crash. User overview: [ws-keeper/README.md](../ws-keeper/README.md).
 | `~/.local/lib/ws-keeper` | Link to `ws-keeper/` in the repo checkout |
 | `~/.local/bin/ws-keeper` | Wrapper that runs `ws-keeper.py` with `python3 -I` |
 | `~/.config/systemd/user/ws-keeper-watch.service` | `ws-keeper watch` for the whole desktop session, restarted 10 s after a failure |
-| `~/.config/systemd/user/ws-keeper-restore.service` | At login: waits 15 s, then `ws-keeper restore --watch 180` |
+| `~/.config/systemd/user/ws-keeper-restore.service` | At login: waits 15 s, then `ws-keeper restore --watch 180`; watch starts it after a desktop restart without a new login |
 
 At run time it writes the snapshots to `~/.local/state/ws-keeper/`.
 `./install.sh --uninstall ws-keeper` stops and removes the services, the wrapper and the link.
