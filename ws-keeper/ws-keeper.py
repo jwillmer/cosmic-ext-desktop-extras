@@ -14,7 +14,7 @@ of that app to the workspace with that name; restore uses them instead of the sn
 
 Windows are matched by app id + title (Firefox: title of the active tab). Similar titles can swap.
 """
-import collections, difflib, json, os, re, select, sys, time
+import collections, difflib, json, os, re, select, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 from wsk import State
 
@@ -26,6 +26,7 @@ SLOW = 60           # s before a closed window or a title-only change is written
 LOGIN_GRACE = 300   # s after the compositor started before watch writes (login restore runs until then)
 SKIP_APPS = {"", "com.system76.CosmicPanel", "Handy"}
 CONNECT_WAIT = 60   # s watch/restore retry while the compositor socket is missing (login, relogin)
+RESTORE_UNIT = "ws-keeper-restore.service"
 PINS = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "ws-keeper", "pins")
 
 def norm(t):
@@ -225,6 +226,24 @@ def login_ready(now):
         f"not writing, checking again in {SLOW} s")
     return now + SLOW, False
 
+def restore_after_restart(now, started):
+    """Start the login restore when it has not run since the compositor started. Normally
+    graphical-session.target starts it, but when only the desktop was restarted and the user still
+    had another login (a text console, ssh), the target stays active and starts nothing."""
+    if not started or now >= started + LOGIN_GRACE: return
+    try:
+        out = subprocess.run(["systemctl", "--user", "show", RESTORE_UNIT, "--timestamp=unix", "-p", "UnitFileState",
+                              "-p", "InactiveExitTimestamp"], capture_output=True, text=True, timeout=10, check=True).stdout
+        unit = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+        ran = int(unit.get("InactiveExitTimestamp", "").lstrip("@") or 0)   # whole seconds, rounded down
+        if unit.get("UnitFileState") != "enabled" or ran + 1 >= started: return
+        log(f"the desktop restarted without a new login; starting {RESTORE_UNIT}")
+        # restart, not start: a restore still running for the desktop before must begin again.
+        subprocess.run(["systemctl", "--user", "restart", "--no-block", RESTORE_UNIT],
+                       capture_output=True, text=True, timeout=10, check=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log(f"cannot check or start {RESTORE_UNIT}: {e} {(getattr(e, 'stderr', None) or '').strip()}".rstrip())
+
 def watch():
     """Keep one Wayland connection and write a snapshot when window -> workspace changed (see Pending).
     Nothing is written in the first LOGIN_GRACE seconds of the compositor, so the half-restored login
@@ -232,7 +251,8 @@ def watch():
     changes are dropped, not written. A failed write is logged and retried SLOW s later.
     A window that opens while watch runs is moved to its pinned workspace once (also in the grace);
     when the app was just started, watch also switches to that workspace (see follow)."""
-    st = State(wait=CONNECT_WAIT); ready, known = login_ready(time.time()); p = Pending(newest(), ready)
+    st = State(wait=CONNECT_WAIT); now = time.time(); ready, known = login_ready(now); p = Pending(newest(), ready)
+    restore_after_restart(now, ready - LOGIN_GRACE if known else 0)
     pins, seen, missed = Pins(), set(st.wins), set()
     while True:
         new = new_windows(st, seen)
@@ -289,12 +309,12 @@ def restore(watch=0, dry=False, latest=False):
     used, end = set(), time.time() + watch
     while True:
         rules = pins.get(); st = State(wait=CONNECT_WAIT); moves = plan(st, d["windows"], used, rules, missed)
-        items = [(st.wins[h]["app_id"], st.wins[h]["title"], t) for h, t in moves]
-        for _, title, t in items: print(f"  ws {t}: {title[:80]}")
-        if items and not dry: apply_by_title(items)
+        items = [(st.wins[h]["app_id"], st.wins[h]["title"], t, st.wins[h].get("ident")) for h, t in moves]
+        for _, title, t, _ in items: print(f"  ws {t}: {title[:80]}")
+        if items and not dry: apply_moves(items)
         used |= {h for h, _ in moves}
         # Pinned windows use no snapshot entry, and entries of apps with a working pin are never matched.
-        left = d["windows"] = [e for e in remaining(d["windows"], [title for _, title, t in items if isinstance(t, int)])
+        left = d["windows"] = [e for e in remaining(d["windows"], [title for _, title, t, _ in items if isinstance(t, int)])
                                if not (e["app_id"] in rules and ws_by_name(st, rules[e["app_id"]]))]
         if time.time() >= end or not left: break
         time.sleep(5)
@@ -303,17 +323,19 @@ def target_ws(st, n):
     """Workspace number n, or the last workspace when there are fewer than n."""
     ws = st.ordered_ws(); return ws[min(n, len(ws)) - 1]
 
-def apply_by_title(items):
-    """Move windows (by app id and exact current title) to target workspaces in ascending order, then to
+def apply_moves(items):
+    """Move windows (by their identifier, which stays the same on every connection; by app id and
+    exact current title when there is none) to target workspaces in ascending order, then to
     pinned workspaces (target is a name); COSMIC adds a trailing empty workspace each time the
     last one gets a window."""
-    for target in sorted({t for _, _, t in items}, key=lambda t: (isinstance(t, str), t)):
+    for target in sorted({t for _, _, t, _ in items}, key=lambda t: (isinstance(t, str), t)):
         st = State(); dest = ws_by_name(st, target) if isinstance(target, str) else target_ws(st, target)
         if dest is None: continue
-        for app, title, t in items:
+        for app, title, t, ident in items:
             if t != target: continue
             for w in st.ordered_wins():
-                if w["app_id"] == app and w["title"] == title and st.win_ws(w) != st.ws_no(dest["id"]):
+                same = w.get("ident") == ident if ident else w["app_id"] == app and w["title"] == title
+                if same and st.win_ws(w) != st.ws_no(dest["id"]):
                     st.move(w, dest); break
 
 # Options each command accepts; anything else prints the usage and changes nothing, so a guessed

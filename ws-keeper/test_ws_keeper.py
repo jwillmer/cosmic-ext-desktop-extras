@@ -177,6 +177,7 @@ class Watch(unittest.TestCase):
         session_start = (lambda: session(clock[0])) if callable(session) else (lambda: session)
         with mock.patch.object(wk, "State", return_value=st), mock.patch.object(wk, "session_start", session_start), \
              mock.patch("sys.stderr"), mock.patch.object(wk, "PINS", pins), \
+             mock.patch.object(wk, "restore_after_restart") as self.relaunch, \
              mock.patch.object(wk, "newest", return_value=written), mock.patch.object(wk.select, "select", select), \
              mock.patch.object(wk.time, "time", lambda: clock[0]), \
              mock.patch.object(wk, "write", write):
@@ -199,6 +200,7 @@ class Watch(unittest.TestCase):
             (1400, self.move(1, 1)), (1401, self.move(2, 2)), (1402, self.move(1, 2)),   # one write at 1405
             (1500, self.title(1, "c")),                                    # title only: 1560
             (1600, self.move(2, 4)), (1601, None)])                        # lost before due: not written
+        self.relaunch.assert_called_once_with(1010, 1000)
         self.assertEqual(writes, [(1300, [("a", 4), ("b", 3)]), (1405, [("a", 2), ("b", 2)]), (1560, [("c", 2), ("b", 2)])])
 
     def test_stalled_logout_never_replaces_the_fuller_snapshot(self):
@@ -378,13 +380,76 @@ class PinDecision(unittest.TestCase):
             self.assertEqual(wk.plan(st, [entry("gedit", "notes", 2)], set(), self.RULES), [(1, 2)])
 
 
-class ApplyByTitle(unittest.TestCase):
+class ApplyMoves(unittest.TestCase):
     def test_pinned_window_found_by_app_id_and_title(self):
         st = named(state(3, [("term", "Inbox", 1), ("org.example.Chat", "Inbox", 1)]), "Main", "Work", "Mail")
         st.move = mock.Mock()
         with mock.patch.object(wk, "State", return_value=st):
-            wk.apply_by_title([("org.example.Chat", "Inbox", "Work"), ("term", "Inbox", 3)])
+            wk.apply_moves([("org.example.Chat", "Inbox", "Work", None), ("term", "Inbox", 3, None)])
         self.assertEqual([(c.args[0]["h"], c.args[1]["id"]) for c in st.move.call_args_list], [(1, 103), (2, 102)])
+
+
+class ApplySameTitle(unittest.TestCase):
+    """Windows of one app with the same title, with the handle ids of a new connection per target."""
+
+    def apply(self, placed, items):
+        """placed and the result: identifier -> workspace number."""
+        now = dict(placed); base = [0]
+        def connect(*_a, **_k):
+            base[0] += 100
+            st = state(5, []); st.wins = {base[0] + i: {"h": base[0] + i, "app_id": "firefox", "title": "Same", "ident": k,
+                                                        "ws": {100 + n}} for i, (k, n) in enumerate(now.items())}
+            st.move = lambda w, d: now.__setitem__(w["ident"], st.ws_no(d["id"]))   # w itself stays stale, as live
+            return st
+        with mock.patch.object(wk, "State", side_effect=connect):
+            wk.apply_moves([("firefox", "Same", t, k) for k, t in items])
+        return now
+
+    def test_both_to_one_workspace(self):
+        self.assertEqual(self.apply({"a": 1, "b": 1}, [("a", 5), ("b", 5)]), {"a": 5, "b": 5})
+
+    def test_each_to_its_own_workspace(self):
+        self.assertEqual(self.apply({"a": 1, "b": 1}, [("a", 2), ("b", 5)]), {"a": 2, "b": 5})
+
+    def test_window_already_there_does_not_pull_the_other_one(self):
+        self.assertEqual(self.apply({"a": 2, "b": 1}, [("a", 2)]), {"a": 2, "b": 1})
+
+
+class RelaunchRestore(unittest.TestCase):
+    """watch starts the login restore when the desktop restarted but systemd's session target did not."""
+
+    def run_it(self, show, now=1020, start=1000, fail=None):
+        calls = []
+        def run(cmd, **_k):
+            calls.append(cmd)
+            if fail: raise fail
+            return mock.Mock(stdout=show, stderr="no", returncode=0)
+        with mock.patch.object(wk.subprocess, "run", run), mock.patch.object(wk, "log") as log:
+            wk.restore_after_restart(now, start)
+        return [c for c in calls if "restart" in c], log
+
+    def test_restore_last_ran_for_the_desktop_before(self):
+        calls, _ = self.run_it("UnitFileState=enabled\nInactiveExitTimestamp=@500\n")
+        self.assertEqual(calls, [["systemctl", "--user", "restart", "--no-block", "ws-keeper-restore.service"]])
+
+    def test_never_ran(self):
+        self.assertEqual(len(self.run_it("UnitFileState=enabled\nInactiveExitTimestamp=\n")[0]), 1)
+
+    def test_normal_login_restore_already_started(self):
+        for t in (999, 1000, 1015):      # systemd cuts the time to whole seconds
+            self.assertEqual(self.run_it(f"UnitFileState=enabled\nInactiveExitTimestamp=@{t}\n")[0], [])
+
+    def test_not_when_the_user_disabled_it(self):
+        self.assertEqual(self.run_it("UnitFileState=disabled\nInactiveExitTimestamp=@500\n")[0], [])
+
+    def test_not_in_a_desktop_that_runs_for_long_or_with_unknown_start(self):
+        show = "UnitFileState=enabled\nInactiveExitTimestamp=@500\n"
+        self.assertEqual(self.run_it(show, now=1000 + wk.LOGIN_GRACE)[0], [])
+        self.assertEqual(self.run_it(show, start=0)[0], [])
+
+    def test_systemctl_failure_is_logged_and_watch_goes_on(self):
+        calls, log = self.run_it("", fail=FileNotFoundError(2, "No such file or directory", "systemctl"))
+        self.assertEqual(calls, []); log.assert_called_once(); self.assertIn("systemctl", log.call_args[0][0])
 
 
 class Main(unittest.TestCase):

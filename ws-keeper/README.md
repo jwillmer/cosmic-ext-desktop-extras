@@ -15,7 +15,8 @@ back for you. It can also pin an app to a workspace, so the app always opens the
 - It runs in the background and saves a snapshot whenever you open, close or move windows
   (a few seconds after things settle down, not on every change).
 - After a login it waits a moment, then for three minutes moves each window that appears back to
-  its old workspace. Apps that start slowly are caught too.
+  its old workspace. Apps that start slowly are caught too. The same happens when only the desktop
+  was restarted, for example from a text console after a freeze.
 - Windows are recognised by app and title, so the match is good but not perfect.
 - The last 300 snapshots are kept in `~/.local/state/ws-keeper/`.
 
