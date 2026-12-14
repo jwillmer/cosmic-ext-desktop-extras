@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Wed, 11 Nov 2026 11:35:02 +0100
-Subject: [PATCH 28/49] minimize: reload the config files on inotify instead of
+Subject: [PATCH 28/50] minimize: reload the config files on inotify instead of
  every 2 s
 
 The ignore, detail and sizes files were stat'ed every 2 s, so an edit
@@ -131,7 +131,7 @@ index 7cc1ccf2..853b84ad 100644
          std::fs::remove_dir(&dir).unwrap();
      }
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index ec81ffe8..402763c9 100644
+index d330f03f..d2100f37 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -642,7 +642,8 @@ enum Message {

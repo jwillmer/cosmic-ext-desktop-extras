@@ -1,12 +1,12 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Wed, 11 Nov 2026 15:06:31 +0100
-Subject: [PATCH 32/49] minimize: workspace page keeps the window's own
+Subject: [PATCH 32/50] minimize: workspace page keeps the window's own
  workspace, marked and not clickable
 
 
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index 5a7fa52d..28549087 100644
+index 5c176d55..52ae5b79 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -573,14 +573,17 @@ impl Minimize {

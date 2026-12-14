@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Tue, 10 Nov 2026 17:50:49 +0100
-Subject: [PATCH 03/49] minimize: move a window to another workspace from its
+Subject: [PATCH 03/50] minimize: move a window to another workspace from its
  menu
 
 
@@ -15,7 +15,7 @@ index e3363438..fc5b028e 100644
  close-window = Close window
 +move-to-workspace = Move to workspace { $name }
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index 9e63f3d4..de5ecd8c 100644
+index 59a25b1e..bf91c973 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -44,7 +44,7 @@ use cosmic::iced::{

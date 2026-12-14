@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Fri, 13 Nov 2026 11:54:12 +0100
-Subject: [PATCH 41/49] minimize: Firefox counts from closed windows, all
+Subject: [PATCH 41/50] minimize: Firefox counts from closed windows, all
  running profiles, ambiguous shared titles
 
 Review fixes for the tab-count matching:
@@ -477,7 +477,7 @@ index 52623735..87e6d70b 100644
      fn session_dirs_of_all_profile_bases() {
          let home = std::env::temp_dir().join(format!(
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index db5fe1dd..e209b1b8 100644
+index 60f863c7..b119d306 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -106,7 +106,7 @@ struct Minimize {

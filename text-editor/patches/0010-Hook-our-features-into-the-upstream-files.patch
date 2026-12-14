@@ -8,7 +8,7 @@ The only patch that changes upstream files: module lines, struct fields, one-lin
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/Cargo.toml b/Cargo.toml
-index 955992c..48a4161 100644
+index a080d46..99e6b43 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -31,6 +31,18 @@ i18n-embed = { version = "0.16", features = [
@@ -470,7 +470,7 @@ index 0e2032f..8acd1e2 100644
      key_binds
  }
 diff --git a/src/main.rs b/src/main.rs
-index 7181f68..c5f890b 100644
+index d73fdce..c5f890b 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -16,16 +16,16 @@ use cosmic::{
@@ -1234,14 +1234,22 @@ index 7181f68..c5f890b 100644
                          return Task::batch([
                              clipboard::write(selection),
                              self.update(Message::TabChanged(self.tab_model.active())),
-@@ -1927,10 +2274,16 @@ impl Application for App {
+@@ -1927,26 +2274,17 @@ impl Application for App {
                  }
              }
              Message::Find(find_opt) => {
--                self.find_opt = find_opt.map(|f| FindField {
--                    replace: f,
--                    has_focus: true,
--                });
+-                let mut selection_opt: Option<String> = None;
+-                if let Some(Tab::Editor(tab)) = self.active_tab() {
+-                    let editor = tab.editor.lock().unwrap();
+-                    selection_opt = editor.copy_selection();
+-                }
+-
+-                if let Some(selection) = selection_opt {
+-                    let trimmed_selection = selection.trim_matches(['\r', '\n']);
+-
+-                    // only change the value if the selection is on one line
+-                    if !trimmed_selection.is_empty() && !trimmed_selection.contains('\n') {
+-                        self.find_search_value = trimmed_selection.to_string();
 +                match find_opt {
 +                    Some(replace) => {
 +                        self.find_opt = Some(FindField {
@@ -1249,13 +1257,19 @@ index 7181f68..c5f890b 100644
 +                            has_focus: true,
 +                        });
 +                        self.find_seed();
-+                    }
+                     }
 +                    None => self.close_find(),
-+                }
+                 }
  
+-                self.find_opt = find_opt.map(|f| FindField {
+-                    replace: f,
+-                    has_focus: true,
+-                });
+-
                  // Focus correct input
                  return self.update_focus();
-@@ -1945,9 +2298,20 @@ impl Application for App {
+             }
+@@ -1960,9 +2298,20 @@ impl Application for App {
                  {
                      //TODO: do not compile find regex on every search?
                      match self.config.find_regex(&self.find_search_value) {
@@ -1279,7 +1293,7 @@ index 7181f68..c5f890b 100644
                          Err(err) => {
                              //TODO: put regex error in find box
                              log::warn!(
-@@ -1968,9 +2332,20 @@ impl Application for App {
+@@ -1983,9 +2332,20 @@ impl Application for App {
                  {
                      //TODO: do not compile find regex on every search?
                      match self.config.find_regex(&self.find_search_value) {
@@ -1303,7 +1317,7 @@ index 7181f68..c5f890b 100644
                          Err(err) => {
                              //TODO: put regex error in find box
                              log::warn!(
-@@ -1992,12 +2367,24 @@ impl Application for App {
+@@ -2007,12 +2367,24 @@ impl Application for App {
                      //TODO: do not compile find regex on every search?
                      match self.config.find_regex(&self.find_search_value) {
                          Ok(regex) => {
@@ -1334,7 +1348,7 @@ index 7181f68..c5f890b 100644
                              return self.update(Message::TabChanged(self.tab_model.active()));
                          }
                          Err(err) => {
-@@ -2021,12 +2408,30 @@ impl Application for App {
+@@ -2036,12 +2408,30 @@ impl Application for App {
                      //TODO: do not compile find regex on every search?
                      match self.config.find_regex(&self.find_search_value) {
                          Ok(regex) => {
@@ -1370,7 +1384,7 @@ index 7181f68..c5f890b 100644
                              return self.update(Message::TabChanged(self.tab_model.active()));
                          }
                          Err(err) => {
-@@ -2048,6 +2453,7 @@ impl Application for App {
+@@ -2063,6 +2453,7 @@ impl Application for App {
              }
              Message::FindSearchValueChanged(value) => {
                  self.find_search_value = value;
@@ -1378,7 +1392,7 @@ index 7181f68..c5f890b 100644
              }
              Message::FindUseRegex(find_use_regex) => {
                  config_set!(find_use_regex, find_use_regex);
-@@ -2064,6 +2470,10 @@ impl Application for App {
+@@ -2079,6 +2470,10 @@ impl Application for App {
                          has_focus,
                      };
                  }
@@ -1389,7 +1403,7 @@ index 7181f68..c5f890b 100644
                  if !has_focus {
                      self.project_search_has_focus = false;
                      return self.update_focus();
-@@ -2134,12 +2544,42 @@ impl Application for App {
+@@ -2149,12 +2544,42 @@ impl Application for App {
                      |x| x,
                  );
              }
@@ -1434,7 +1448,7 @@ index 7181f68..c5f890b 100644
              }
              Message::LaunchUrl(url) => match open::that_detached(&url) {
                  Ok(()) => {}
-@@ -2157,7 +2597,12 @@ impl Application for App {
+@@ -2172,7 +2597,12 @@ impl Application for App {
              Message::NewWindow => {
                  //TODO: support multi-window in winit
                  match env::current_exe() {
@@ -1448,7 +1462,7 @@ index 7181f68..c5f890b 100644
                          Ok(_child) => {}
                          Err(err) => {
                              log::error!("failed to execute {:?}: {}", exe, err);
-@@ -2172,29 +2617,21 @@ impl Application for App {
+@@ -2187,29 +2617,21 @@ impl Application for App {
                  // Do nothing
              }
              Message::NotifyEvent(event) => {
@@ -1485,7 +1499,7 @@ index 7181f68..c5f890b 100644
                  }
  
                  // Reload folders that changed
-@@ -2352,6 +2789,7 @@ impl Application for App {
+@@ -2367,6 +2789,7 @@ impl Application for App {
                      for entity in self.tab_model.iter() {
                          if let Some(Tab::GitDiff(other_tab)) = self.tab_model.data::<Tab>(entity)
                              && other_tab.diff.path == diff.path
@@ -1493,7 +1507,7 @@ index 7181f68..c5f890b 100644
                          {
                              close.push(entity);
                          }
-@@ -2384,7 +2822,11 @@ impl Application for App {
+@@ -2399,7 +2822,11 @@ impl Application for App {
                  );
                  let icon =
                      icon::icon(mime_icon(mime_for_path(&diff.path, None, false), 16)).size(16);
@@ -1506,7 +1520,7 @@ index 7181f68..c5f890b 100644
                  self.tab_model
                      .insert()
                      .text(tab.title())
-@@ -2475,9 +2917,22 @@ impl Application for App {
+@@ -2490,9 +2917,22 @@ impl Application for App {
                  if let Some(Tab::Editor(tab)) = self.active_tab() {
                      {
                          let mut editor = tab.editor.lock().unwrap();
@@ -1532,7 +1546,7 @@ index 7181f68..c5f890b 100644
                      }
                      return self.update(Message::TabChanged(self.tab_model.active()));
                  }
-@@ -2570,6 +3025,7 @@ impl Application for App {
+@@ -2585,6 +3025,7 @@ impl Application for App {
                  if let Some(Tab::Editor(tab)) = self.active_tab() {
                      {
                          let mut editor = tab.editor.lock().unwrap();
@@ -1540,7 +1554,7 @@ index 7181f68..c5f890b 100644
                          editor.redo();
                      }
  
-@@ -2584,10 +3040,9 @@ impl Application for App {
+@@ -2599,10 +3040,9 @@ impl Application for App {
                  _ = self.tab_model.reorder(dragged, target, position);
              }
              Message::RevertAllChanges => {
@@ -1554,7 +1568,7 @@ index 7181f68..c5f890b 100644
                  }
              }
              Message::Save(entity_opt) => {
-@@ -2611,7 +3066,7 @@ impl Application for App {
+@@ -2626,7 +3066,7 @@ impl Application for App {
                  if let Some(title) = title_opt {
                      self.tab_model.text_set(self.tab_model.active(), title);
                  }
@@ -1563,7 +1577,7 @@ index 7181f68..c5f890b 100644
              }
              Message::SaveAll => {
                  let entities: Vec<_> = self.tab_model.iter().collect();
-@@ -2630,7 +3085,10 @@ impl Application for App {
+@@ -2645,7 +3085,10 @@ impl Application for App {
                          }
                      }
                  }
@@ -1575,7 +1589,7 @@ index 7181f68..c5f890b 100644
              }
              Message::SaveAsDialog(entity_opt) => {
                  if self.dialog_opt.is_none() {
-@@ -2644,7 +3102,7 @@ impl Application for App {
+@@ -2659,7 +3102,7 @@ impl Application for App {
                                      .unwrap_or(String::new()),
                                  path.parent().map(|x| x.to_path_buf()),
                              ),
@@ -1584,7 +1598,7 @@ index 7181f68..c5f890b 100644
                          };
                          let mut settings =
                              DialogSettings::new().kind(DialogKind::SaveFile { filename });
-@@ -2663,14 +3121,20 @@ impl Application for App {
+@@ -2678,14 +3121,20 @@ impl Application for App {
              Message::SaveAsResult(entity, result) => {
                  self.dialog_opt = None;
                  match result {
@@ -1607,7 +1621,7 @@ index 7181f68..c5f890b 100644
                                  if let Some(path) = tab.path_opt.clone()
                                      && let Ok(canonical) = fs::canonicalize(&path)
                                  {
-@@ -2680,7 +3144,10 @@ impl Application for App {
+@@ -2695,7 +3144,10 @@ impl Application for App {
                              if let Some(title) = title_opt {
                                  self.tab_model.text_set(entity, title);
                              }
@@ -1619,7 +1633,7 @@ index 7181f68..c5f890b 100644
                          }
                      }
                  }
-@@ -2688,6 +3155,7 @@ impl Application for App {
+@@ -2703,6 +3155,7 @@ impl Application for App {
              Message::SelectAll => {
                  if let Some(Tab::Editor(tab)) = self.active_tab_mut() {
                      let mut editor = tab.editor.lock().unwrap();
@@ -1627,7 +1641,7 @@ index 7181f68..c5f890b 100644
  
                      // Set cursor to lowest possible value
                      editor.set_cursor(Cursor::new(0, 0));
-@@ -2701,16 +3169,7 @@ impl Application for App {
+@@ -2716,16 +3169,7 @@ impl Application for App {
                      editor.set_selection(selection);
                  }
              }
@@ -1645,7 +1659,7 @@ index 7181f68..c5f890b 100644
              Message::Surface(a) => {
                  return cosmic::task::message(cosmic::Action::Surface(a));
              }
-@@ -2737,11 +3196,13 @@ impl Application for App {
+@@ -2752,11 +3196,13 @@ impl Application for App {
                  }
  
                  self.tab_model.activate(entity);
@@ -1661,7 +1675,7 @@ index 7181f68..c5f890b 100644
                  // Indices 1 to 8 jumps to tabs 1-8 while 9 jumps to the last
                  let pos = if pos >= 8 || pos > len - 1 {
                      len - 1
-@@ -2749,13 +3210,20 @@ impl Application for App {
+@@ -2764,13 +3210,20 @@ impl Application for App {
                      pos % len
                  };
  
@@ -1684,7 +1698,7 @@ index 7181f68..c5f890b 100644
                      let mut title = tab.title();
                      //TODO: better way of adding change indicator
                      if tab.changed() {
-@@ -2763,8 +3231,18 @@ impl Application for App {
+@@ -2778,8 +3231,18 @@ impl Application for App {
                      }
                      self.tab_model.text_set(entity, title);
                  }
@@ -1703,7 +1717,7 @@ index 7181f68..c5f890b 100644
                  match self.tab_model.data_mut::<Tab>(entity) {
                      // Only match a changed editor tab...
                      Some(Tab::Editor(tab)) if tab.changed() => {
-@@ -2790,8 +3268,16 @@ impl Application for App {
+@@ -2805,8 +3268,16 @@ impl Application for App {
                  }
              }
              Message::TabCloseForce(entity) => {
@@ -1721,7 +1735,7 @@ index 7181f68..c5f890b 100644
                      && let Some(position) = self.tab_model.position(entity)
                  {
                      if position > 0 {
-@@ -2805,8 +3291,9 @@ impl Application for App {
+@@ -2820,8 +3291,9 @@ impl Application for App {
                  self.tab_model.remove(entity);
                  self.update_watcher();
  
@@ -1733,7 +1747,7 @@ index 7181f68..c5f890b 100644
                      return self.update(Message::QuitForce);
                  }
  
-@@ -2832,27 +3319,30 @@ impl Application for App {
+@@ -2847,27 +3319,30 @@ impl Application for App {
                  }
              }
              Message::TabNext => {
@@ -1777,7 +1791,7 @@ index 7181f68..c5f890b 100644
                  if let Some(entity) = entity {
                      return self.update(Message::TabActivate(entity));
                  }
-@@ -2925,9 +3415,12 @@ impl Application for App {
+@@ -2940,9 +3415,12 @@ impl Application for App {
                  return self.update_config();
              }
              Message::Undo => {
@@ -1790,7 +1804,7 @@ index 7181f68..c5f890b 100644
                          editor.undo();
                      }
  
-@@ -2981,12 +3474,25 @@ impl Application for App {
+@@ -2996,12 +3474,25 @@ impl Application for App {
              }
              Message::Focus(window_id) => {
                  if Some(window_id) == self.core.main_window_id() {
@@ -1818,7 +1832,7 @@ index 7181f68..c5f890b 100644
          }
  
          Task::none()
-@@ -3013,6 +3519,7 @@ impl Application for App {
+@@ -3028,6 +3519,7 @@ impl Application for App {
                  Message::ToggleContextPage(ContextPage::GitManagement),
              )
              .title(fl!("git-management")),
@@ -1826,7 +1840,7 @@ index 7181f68..c5f890b 100644
              ContextPage::ProjectSearch => context_drawer::context_drawer(
                  self.project_search(),
                  Message::ToggleContextPage(ContextPage::ProjectSearch),
-@@ -3032,6 +3539,11 @@ impl Application for App {
+@@ -3047,6 +3539,11 @@ impl Application for App {
              Some(Tab::GitDiff(_)) => false,
              None => false,
          };
@@ -1838,7 +1852,7 @@ index 7181f68..c5f890b 100644
  
          vec![menu_bar(
              &self.core,
-@@ -3040,9 +3552,22 @@ impl Application for App {
+@@ -3055,9 +3552,22 @@ impl Application for App {
              &self.key_binds,
              &self.projects,
              has_selection,
@@ -1861,7 +1875,7 @@ index 7181f68..c5f890b 100644
      fn view(&self) -> Element<'_, Message> {
          let cosmic_theme::Spacing {
              space_none,
-@@ -3052,269 +3577,12 @@ impl Application for App {
+@@ -3067,269 +3577,12 @@ impl Application for App {
  
          let mut tab_column = widget::column::with_capacity(3).padding([space_none, space_xxs]);
  
@@ -2136,7 +2150,7 @@ index 7181f68..c5f890b 100644
  
          let content: Element<_> = tab_column.into();
  
-@@ -3324,6 +3592,9 @@ impl Application for App {
+@@ -3339,6 +3592,9 @@ impl Application for App {
      }
  
      fn view_window(&self, window_id: window::Id) -> Element<'_, Message> {
@@ -2146,7 +2160,7 @@ index 7181f68..c5f890b 100644
          match &self.dialog_opt {
              Some(dialog) => dialog.view(window_id),
              None => widget::text("Unknown window ID").into(),
-@@ -3342,15 +3613,43 @@ impl Application for App {
+@@ -3357,15 +3613,43 @@ impl Application for App {
                      modifiers,
                      physical_key,
                      key,
@@ -2192,7 +2206,7 @@ index 7181f68..c5f890b 100644
                  event::Event::Window(window::Event::CloseRequested) => {
                      Some(Message::CloseWindow(window_id))
                  }
-@@ -3466,28 +3765,18 @@ impl Application for App {
+@@ -3481,28 +3765,18 @@ impl Application for App {
              },
          ];
  
@@ -2375,7 +2389,7 @@ index 79388bc..069f399 100644
              ],
          )
 diff --git a/src/tab.rs b/src/tab.rs
-index 120fff6..6da68cd 100644
+index 6623d39..1044c74 100644
 --- a/src/tab.rs
 +++ b/src/tab.rs
 @@ -12,9 +12,14 @@ use std::{
@@ -2434,7 +2448,7 @@ index 120fff6..6da68cd 100644
  }
  
  impl EditorTab {
-@@ -75,6 +105,21 @@ impl EditorTab {
+@@ -78,6 +108,21 @@ impl EditorTab {
              editor: Mutex::new(ViEditor::new(editor)),
              context_menu_open: false,
              zoom_adj,
@@ -2456,7 +2470,7 @@ index 120fff6..6da68cd 100644
          };
  
          // Update any other config settings
-@@ -84,6 +129,8 @@ impl EditorTab {
+@@ -87,6 +132,8 @@ impl EditorTab {
      }
  
      pub fn set_config(&mut self, config: &Config) {
@@ -2465,7 +2479,7 @@ index 120fff6..6da68cd 100644
          let mut editor = self.editor.lock().unwrap();
          let mut font_system = font_system().write().unwrap();
          let mut editor = editor.borrow_with(font_system.raw());
-@@ -101,7 +148,8 @@ impl EditorTab {
+@@ -104,7 +151,8 @@ impl EditorTab {
          editor.update_theme(config.syntax_theme());
      }
  
@@ -2475,7 +2489,7 @@ index 120fff6..6da68cd 100644
          let mut editor = self.editor.lock().unwrap();
          let mut font_system = font_system().write().unwrap();
          let mut editor = editor.borrow_with(font_system.raw());
-@@ -115,15 +163,25 @@ impl EditorTab {
+@@ -118,15 +166,25 @@ impl EditorTab {
                  }
              },
          };
@@ -2501,7 +2515,7 @@ index 120fff6..6da68cd 100644
                      editor.set_changed(true);
                  } else {
                      log::error!("failed to open {:?}: {}", absolute, err);
-@@ -134,6 +192,7 @@ impl EditorTab {
+@@ -137,6 +195,7 @@ impl EditorTab {
      }
  
      pub fn reload(&mut self) {
@@ -2509,7 +2523,7 @@ index 120fff6..6da68cd 100644
          let mut editor = self.editor.lock().unwrap();
          let mut font_system = font_system().write().unwrap();
          let mut editor = editor.borrow_with(font_system.raw());
-@@ -145,13 +204,23 @@ impl EditorTab {
+@@ -148,13 +207,23 @@ impl EditorTab {
              match std::fs::read_to_string(path) {
                  Ok(file_content) => {
                      log::info!("reloaded {:?}", path);
@@ -2533,7 +2547,7 @@ index 120fff6..6da68cd 100644
                      // Store the entire operation as a single change for undo
                      editor.start_change();
  
-@@ -170,8 +239,8 @@ impl EditorTab {
+@@ -173,8 +242,8 @@ impl EditorTab {
                      });
  
                      // Replace everything in the buffer with the content from disk
@@ -2544,7 +2558,7 @@ index 120fff6..6da68cd 100644
  
                      // Adjust cursor to closest position
                      let mut cursor = editor.cursor();
-@@ -198,7 +267,10 @@ impl EditorTab {
+@@ -201,7 +270,10 @@ impl EditorTab {
                      editor.set_cursor(cursor);
  
                      editor.finish_change();
@@ -2556,7 +2570,7 @@ index 120fff6..6da68cd 100644
                  }
                  Err(err) => {
                      log::error!("failed to reload {:?}: {}", path, err);
-@@ -214,11 +286,18 @@ impl EditorTab {
+@@ -217,11 +289,18 @@ impl EditorTab {
  
      pub fn save(&mut self) {
          if let Some(path) = &self.path_opt {
@@ -2575,7 +2589,7 @@ index 120fff6..6da68cd 100644
                      log::info!("saved {:?}", path);
                  }
                  Err(err) => {
-@@ -247,6 +326,8 @@ impl EditorTab {
+@@ -250,6 +329,8 @@ impl EditorTab {
                                      if status.success() {
                                          // Mark the editor's state as saved if the process succeeds
                                          editor.save_point();
@@ -2584,7 +2598,7 @@ index 120fff6..6da68cd 100644
                                          log::info!("File saved successfully with pkexec.");
                                      } else {
                                          log::error!(
-@@ -302,6 +383,7 @@ impl EditorTab {
+@@ -305,6 +386,7 @@ impl EditorTab {
          }
      }
  
@@ -2592,7 +2606,7 @@ index 120fff6..6da68cd 100644
      pub fn replace(&self, regex: &Regex, replace: &str, wrap_around: bool) -> bool {
          let mut editor = self.editor.lock().unwrap();
          let mut cursor = editor.cursor();
-@@ -375,6 +457,7 @@ impl EditorTab {
+@@ -378,6 +460,7 @@ impl EditorTab {
      }
  
      // Code adapted from cosmic-text ViEditor search
@@ -2601,7 +2615,7 @@ index 120fff6..6da68cd 100644
          let mut editor = self.editor.lock().unwrap();
          let mut cursor = editor.cursor();
 diff --git a/src/text_box.rs b/src/text_box.rs
-index de7050a..a2fb1e0 100644
+index f65f892..9e7d8ca 100644
 --- a/src/text_box.rs
 +++ b/src/text_box.rs
 @@ -10,6 +10,7 @@ use cosmic::{
@@ -2683,7 +2697,7 @@ index de7050a..a2fb1e0 100644
      fn mouse_interaction(
          &self,
          tree: &widget::Tree,
-@@ -356,6 +381,10 @@ where
+@@ -373,6 +398,10 @@ where
          }
  
          if let Some(p) = cursor_position.position_in(layout.bounds()) {
@@ -2694,7 +2708,7 @@ index de7050a..a2fb1e0 100644
              let editor_offset_x = state.editor_offset_x.get();
              let scale_factor = state.scale_factor.get();
              let editor = self.editor.lock().unwrap();
-@@ -473,6 +502,9 @@ where
+@@ -491,6 +520,9 @@ where
              (0, 0)
          };
  
@@ -2704,7 +2718,7 @@ index de7050a..a2fb1e0 100644
          // Save editor offset in state
          if state.editor_offset_x.replace(editor_offset_x) != editor_offset_x {
              // Mark buffer as needing redraw if editor offset has changed
-@@ -481,6 +513,7 @@ where
+@@ -499,6 +531,7 @@ where
  
          // Set metrics and size
          editor.with_buffer_mut(|buffer| {
@@ -2712,7 +2726,7 @@ index de7050a..a2fb1e0 100644
              buffer.set_metrics_and_size(
                  metrics,
                  Some((image_w - editor_offset_x) as f32),
-@@ -546,6 +579,9 @@ where
+@@ -564,6 +597,9 @@ where
                              LINE_NUMBER_CACHE.get().unwrap().lock().unwrap();
                          let mut last_line_number = 0;
                          for run in buffer.layout_runs() {
@@ -2722,7 +2736,7 @@ index de7050a..a2fb1e0 100644
                              let line_number = run.line_i.saturating_add(1);
                              if line_number == last_line_number {
                                  // Skip duplicate lines
-@@ -587,7 +623,7 @@ where
+@@ -605,7 +641,7 @@ where
                                                  image_canvas,
                                                  Canvas { w: 1, h: 1 },
                                                  Offset {
@@ -2731,7 +2745,7 @@ index de7050a..a2fb1e0 100644
                                                      y: physical_glyph.y + y,
                                                  },
                                                  color,
-@@ -600,6 +636,19 @@ where
+@@ -618,6 +654,19 @@ where
                      });
                  }
  
@@ -2751,7 +2765,7 @@ index de7050a..a2fb1e0 100644
                  // Calculate scrollbar
                  editor.with_buffer(|buffer| {
                      let mut start_line_opt = None;
-@@ -732,7 +781,7 @@ where
+@@ -750,7 +799,7 @@ where
                          let cursor = editor.cursor();
                          editor.with_buffer(|buffer| {
                              for run in buffer.layout_runs() {
@@ -2760,7 +2774,7 @@ index de7050a..a2fb1e0 100644
                                      continue;
                                  }
  
-@@ -747,8 +796,11 @@ where
+@@ -765,8 +814,11 @@ where
                          });
                      }
  
@@ -2772,7 +2786,7 @@ index de7050a..a2fb1e0 100644
  
                      // Draw editor text
                      match editor.buffer_ref() {
-@@ -966,6 +1018,10 @@ where
+@@ -984,6 +1036,10 @@ where
          shell: &mut Shell<'_, Message>,
          _viewport: &Rectangle<f32>,
      ) {
@@ -2783,7 +2797,7 @@ index de7050a..a2fb1e0 100644
          let state = tree.state.downcast_mut::<State>();
          let editor_offset_x = state.editor_offset_x.get();
          let scale_factor = state.scale_factor.get();
-@@ -974,6 +1030,7 @@ where
+@@ -992,6 +1048,7 @@ where
          let (buffer_size, buffer_scroll) =
              editor.with_buffer(|buffer| (buffer.size(), buffer.scroll()));
          let last_changed = editor.changed();
@@ -2791,7 +2805,7 @@ index de7050a..a2fb1e0 100644
          //TODO: better handling of status line update
          let (last_parser_mode, last_parser_cmd) = {
              let parser = editor.parser();
-@@ -1014,6 +1071,7 @@ where
+@@ -1032,6 +1089,7 @@ where
                  }
              }
              editor.action(Action::Motion(motion));
@@ -2799,7 +2813,7 @@ index de7050a..a2fb1e0 100644
          }
  
          // Pre-select word for CTRL+<backspace> and CTRL+<delete>
-@@ -1036,7 +1094,20 @@ where
+@@ -1054,7 +1112,20 @@ where
              shell.publish(on_focus.clone());
          }
  
@@ -2820,7 +2834,7 @@ index de7050a..a2fb1e0 100644
              Event::Keyboard(KeyEvent::KeyPressed {
                  modified_key: Key::Named(key),
                  modifiers,
-@@ -1075,13 +1146,14 @@ where
+@@ -1093,13 +1164,14 @@ where
                      shell.capture_event();
                  }
                  Named::Escape => {
@@ -2838,7 +2852,7 @@ index de7050a..a2fb1e0 100644
                  Named::Backspace => {
                      delete_modifiers(&mut editor, Motion::LeftWord, *modifiers);
                      editor.action(Action::Backspace);
-@@ -1094,6 +1166,9 @@ where
+@@ -1112,6 +1184,9 @@ where
                      editor.set_redraw(true);
                      shell.capture_event();
                  }
@@ -2848,7 +2862,7 @@ index de7050a..a2fb1e0 100644
                  Named::Tab if !modifiers.control() && !modifiers.alt() => {
                      if modifiers.shift() {
                          editor.action(Action::Unindent);
-@@ -1183,12 +1258,22 @@ where
+@@ -1201,12 +1276,22 @@ where
                          if matches!(state.dragging, Some(Dragging::ScrollbarH { .. })) {
                              // The horizontal scrollbar is on top of the buffer,
                              // so we need to ignore clicks when it is being dragged
@@ -2871,7 +2885,7 @@ index de7050a..a2fb1e0 100644
                              let click_kind =
                                  if let Some((click_kind, click_time)) = state.click.take() {
                                      if click_time.elapsed() < self.click_timing {
-@@ -1218,10 +1303,14 @@ where
+@@ -1236,10 +1321,14 @@ where
                                      x: x as i32,
                                      y: y as i32,
                                  }),
@@ -2890,7 +2904,7 @@ index de7050a..a2fb1e0 100644
                                  ClickKind::Triple => editor.action(Action::TripleClick {
                                      x: x as i32,
                                      y: y as i32,
-@@ -1285,29 +1374,31 @@ where
+@@ -1303,29 +1392,31 @@ where
                      if let Some(p) = cursor_position.position() {
                          let x_logical = (p.x - layout.bounds().x) - self.padding.left;
                          let y_logical = (p.y - layout.bounds().y) - self.padding.top;
@@ -2939,7 +2953,7 @@ index de7050a..a2fb1e0 100644
                              }
                              Dragging::ScrollbarV {
                                  start_y,
-@@ -1392,16 +1483,38 @@ where
+@@ -1410,16 +1501,38 @@ where
              _ => (),
          }
  
@@ -2981,7 +2995,7 @@ index de7050a..a2fb1e0 100644
          if editor.redraw() {
              shell.request_redraw();
          }
-@@ -1426,6 +1539,7 @@ enum ClickKind {
+@@ -1444,6 +1557,7 @@ enum ClickKind {
  #[derive(Debug)]
  enum Dragging {
      Buffer,
@@ -2989,7 +3003,7 @@ index de7050a..a2fb1e0 100644
      ScrollbarV { start_y: f32, start_scroll: Scroll },
      ScrollbarH { start_x: f32, start_scroll: Scroll },
  }
-@@ -1444,6 +1558,7 @@ pub struct State {
+@@ -1462,6 +1576,7 @@ pub struct State {
      shift_anchor: Mutex<Option<Cursor>>,
      caret_position: (i32, i32),
      preedit: Option<Preedit>,
@@ -2997,7 +3011,7 @@ index de7050a..a2fb1e0 100644
  }
  
  impl State {
-@@ -1463,6 +1578,7 @@ impl State {
+@@ -1481,6 +1596,7 @@ impl State {
              shift_anchor: Mutex::new(None),
              caret_position: (0, 0),
              preedit: None,

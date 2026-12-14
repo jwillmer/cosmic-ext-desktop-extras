@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Sun, 13 Dec 2026 02:14:33 +0100
-Subject: [PATCH 48/49] minimize: open the window menu next to a top panel
+Subject: [PATCH 48/50] minimize: open the window menu next to a top panel
 
 The menu was placed below a box as tall as the window item is long, so
 on a top panel it opened more than 100 px below the panel. The box is
@@ -10,7 +10,7 @@ now as tall as the panel.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index 785742e6..ab742ca4 100644
+index 7355b6b6..cce8adf9 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -1455,11 +1455,17 @@ impl cosmic::Application for Minimize {

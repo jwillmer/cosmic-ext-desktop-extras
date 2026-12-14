@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Mon, 16 Nov 2026 10:54:18 +0100
-Subject: [PATCH 45/49] minimize: pin an app to a workspace from the window
+Subject: [PATCH 45/50] minimize: pin an app to a workspace from the window
  menu
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -42,7 +42,7 @@ index 081f3836..6ac23dbf 100644
      [one] 1 tab
     *[other] { $count } tabs
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index e5947a00..09b0e3c1 100644
+index a65c1a81..231e8adf 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -11,6 +11,7 @@ mod localize;

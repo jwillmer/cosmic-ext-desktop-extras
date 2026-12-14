@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Fri, 13 Nov 2026 11:14:41 +0100
-Subject: [PATCH 38/49] minimize: options file to turn off the second line and
+Subject: [PATCH 38/50] minimize: options file to turn off the second line and
  the hover preview
 
 For narrow panels (cosmic-applets#297): `~/.config/minimize-ws/options`
@@ -57,7 +57,7 @@ index b5670bb2..d12ac6b1 100644
          let measured = &std::cell::Cell::new(0);
          let measure = |width: f32| {
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index e836351f..3f9417db 100644
+index eeec8aa4..0476d607 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -16,6 +16,7 @@ pub(crate) mod window_image;

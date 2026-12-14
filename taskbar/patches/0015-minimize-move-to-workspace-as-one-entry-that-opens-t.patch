@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Tue, 10 Nov 2026 23:13:25 +0100
-Subject: [PATCH 15/49] minimize: move to workspace as one entry that opens the
+Subject: [PATCH 15/50] minimize: move to workspace as one entry that opens the
  workspace list
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -19,7 +19,7 @@ index fc5b028e..21af47fc 100644
 +back = Back
 +workspace = Workspace { $name }
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index 8f48f7ce..28c1d806 100644
+index 36941d76..85950236 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -4,6 +4,7 @@

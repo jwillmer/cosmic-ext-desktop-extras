@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Fri, 13 Nov 2026 10:56:02 +0100
-Subject: [PATCH 36/49] minimize: tell Firefox windows with the same tab title
+Subject: [PATCH 36/50] minimize: tell Firefox windows with the same tab title
  apart
 
 Two Firefox windows whose selected tabs had the same title showed the
@@ -575,7 +575,7 @@ index 710cbf70..01f09ee2 100644
  
      #[test]
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index f1ec87b2..e836351f 100644
+index d770e6cd..eeec8aa4 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -100,9 +100,13 @@ struct Minimize {

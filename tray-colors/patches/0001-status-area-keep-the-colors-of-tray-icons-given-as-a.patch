@@ -75,7 +75,7 @@ index 41c76b5..0dc2739 100644
 +mod icon_color;
  pub mod status_menu;
 diff --git a/cosmic-applet-status-area/src/components/status_menu.rs b/cosmic-applet-status-area/src/components/status_menu.rs
-index a228d74..0343eff 100644
+index a2c82ef..85aa625 100644
 --- a/cosmic-applet-status-area/src/components/status_menu.rs
 +++ b/cosmic-applet-status-area/src/components/status_menu.rs
 @@ -11,6 +11,7 @@ use cosmic::{

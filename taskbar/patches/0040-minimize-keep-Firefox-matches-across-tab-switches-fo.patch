@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Fri, 13 Nov 2026 11:43:53 +0100
-Subject: [PATCH 40/49] minimize: keep Firefox matches across tab switches,
+Subject: [PATCH 40/50] minimize: keep Firefox matches across tab switches,
  forget counts whose source is gone
 
 A Firefox window keeps the session window it took last while one of the
@@ -437,7 +437,7 @@ index 93673f55..52623735 100644
  
      #[test]
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index 7ca4370c..db5fe1dd 100644
+index f411a63f..60f863c7 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -111,6 +111,8 @@ struct Minimize {

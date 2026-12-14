@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Fri, 13 Nov 2026 13:39:30 +0100
-Subject: [PATCH 43/49] minimize: media line only on the window that shows the
+Subject: [PATCH 43/50] minimize: media line only on the window that shows the
  media
 
 One MPRIS player can serve every window of a process (Firefox has one per
@@ -14,7 +14,7 @@ still takes it.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index e5e749e2..e5947a00 100644
+index 6600c3f9..a65c1a81 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -432,6 +432,7 @@ impl Minimize {

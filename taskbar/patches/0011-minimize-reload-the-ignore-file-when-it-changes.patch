@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Tue, 10 Nov 2026 22:56:03 +0100
-Subject: [PATCH 11/49] minimize: reload the ignore file when it changes
+Subject: [PATCH 11/50] minimize: reload the ignore file when it changes
 
 The taskbar read ~/.config/minimize-ws/ignore only at start, while the
 App List re-reads it every 2 s, so after an edit the two disagreed until
@@ -118,7 +118,7 @@ index 00000000..23e85832
 +    }
 +}
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index a267e65c..ad44e708 100644
+index 76874a49..33b9b832 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -2,6 +2,7 @@

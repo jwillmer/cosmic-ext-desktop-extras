@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Fri, 13 Nov 2026 12:00:07 +0100
-Subject: [PATCH 42/49] minimize: stale Firefox windows by when a title was
+Subject: [PATCH 42/50] minimize: stale Firefox windows by when a title was
  left, live profile locks
 
 Review fixes:
@@ -427,7 +427,7 @@ index 87e6d70b..0fd429f5 100644
          }
          let newest = std::time::SystemTime::now() + Duration::from_secs(60);
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index e209b1b8..e5e749e2 100644
+index b119d306..6600c3f9 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -318,8 +318,13 @@ impl Minimize {

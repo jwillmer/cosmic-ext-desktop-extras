@@ -1,13 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Tue, 10 Nov 2026 17:39:55 +0100
-Subject: [PATCH 01/49] minimize: per-workspace taskbar
+Subject: [PATCH 01/50] minimize: per-workspace taskbar
 
 Workspace filter, icon + title items, hover live preview, window menu,
 middle-click close, Firefox and COSMIC Terminal tab counts, ignore list.
 
 diff --git a/cosmic-applet-minimize/Cargo.toml b/cosmic-applet-minimize/Cargo.toml
-index e1346234..1671cb26 100644
+index 9721dba0..3456a2e0 100644
 --- a/cosmic-applet-minimize/Cargo.toml
 +++ b/cosmic-applet-minimize/Cargo.toml
 @@ -6,10 +6,11 @@ license = "GPL-3.0-only"
@@ -208,10 +208,10 @@ index 00000000..8cf08313
 +    (dst.len() == size).then_some(dst)
 +}
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index e58b6d02..d24f14f5 100644
+index 641ebb83..5996f7e8 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
-@@ -1,22 +1,29 @@
+@@ -1,37 +1,60 @@
  // Copyright 2023 System76 <info@system76.com>
  // SPDX-License-Identifier: GPL-3.0-only
  
@@ -238,22 +238,24 @@ index e58b6d02..d24f14f5 100644
 +            foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
 +            workspace::v1::client::ext_workspace_handle_v1::ExtWorkspaceHandleV1,
 +        },
++    },
++    desktop::{IconSourceExt, fde},
++    iced::{
++        self, Length, Limits, Subscription,
++        id::Id as WidgetId,
++        platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup},
++        widget::text,
++        window::{self},
      },
 -    desktop::fde,
-+    desktop::{IconSourceExt, fde},
-     iced::{
-         self, Length, Limits, Subscription,
-         id::Id as WidgetId,
-@@ -25,19 +32,29 @@ use cosmic::{
-         window::{self},
-     },
+-    iced::{Alignment, Length, Limits, Rectangle, Subscription, id::Id as WidgetId, theme, window},
      surface,
 -    widget::{autosize::autosize, mouse_area},
 +    widget::{autosize::autosize, divider, mouse_area},
  };
 +use cosmic_launch::gpu;
  
--use cosmic::iced::widget::{Column, Row};
+-use cosmic::iced::widget::{Column, Row, text};
 +use cosmic::iced::{
 +    futures,
 +    widget::{Column, Row, column},
@@ -277,7 +279,7 @@ index e58b6d02..d24f14f5 100644
  pub fn run() -> cosmic::iced::Result {
      localize();
      cosmic::applet::run::<Minimize>(())
-@@ -59,9 +76,210 @@ struct Minimize {
+@@ -53,9 +76,210 @@ struct Minimize {
      apps: Vec<App>,
      tx: Option<calloop::channel::Sender<WaylandRequest>>,
      overflow_popup: Option<window::Id>,
@@ -488,7 +490,7 @@ index e58b6d02..d24f14f5 100644
      fn max_icon_count(&self) -> Option<usize> {
          let mut index = None;
          let Some(max_major_axis_len) = self.core.applet.suggested_bounds.as_ref().map(|c| {
-@@ -73,14 +291,19 @@ impl Minimize {
+@@ -67,14 +291,19 @@ impl Minimize {
          }) else {
              return index;
          };
@@ -513,7 +515,7 @@ index e58b6d02..d24f14f5 100644
          }
          index
      }
-@@ -111,6 +334,90 @@ impl Minimize {
+@@ -105,6 +334,90 @@ impl Minimize {
          de.clone()
      }
  
@@ -604,7 +606,7 @@ index e58b6d02..d24f14f5 100644
      // Cache all desktop entries to use when new apps are added to the dock.
      fn update_desktop_entries(&mut self) {
          self.desktop_entries = fde::Iter::new(fde::default_paths())
-@@ -123,10 +430,25 @@ impl Minimize {
+@@ -117,10 +430,25 @@ impl Minimize {
  enum Message {
      Wayland(WaylandUpdate),
      Activate(ExtForeignToplevelHandleV1),
@@ -630,7 +632,7 @@ index e58b6d02..d24f14f5 100644
  }
  
  impl cosmic::Application for Minimize {
-@@ -136,13 +458,34 @@ impl cosmic::Application for Minimize {
+@@ -130,15 +458,38 @@ impl cosmic::Application for Minimize {
      const APP_ID: &'static str = "com.system76.CosmicAppletMinimize";
  
      fn init(core: cosmic::app::Core, _flags: ()) -> (Self, app::Task<Message>) {
@@ -661,11 +663,17 @@ index e58b6d02..d24f14f5 100644
          };
  
          app.update_desktop_entries();
+-        let t =
+-            window::minimize::<cosmic::Action<Message>>(app.core.main_window_id().unwrap(), true);
 +        app.ignored_apps = Self::load_ignored_apps();
-         let t = iced::window::minimize::<cosmic::Action<Message>>(
-             app.core.main_window_id().unwrap(),
-             true,
-@@ -164,7 +507,12 @@ impl cosmic::Application for Minimize {
++        let t = iced::window::minimize::<cosmic::Action<Message>>(
++            app.core.main_window_id().unwrap(),
++            true,
++        );
+         (app, t)
+     }
+ 
+@@ -156,7 +507,12 @@ impl cosmic::Application for Minimize {
  
      fn update(&mut self, message: Message) -> app::Task<Message> {
          match message {
@@ -679,12 +687,12 @@ index e58b6d02..d24f14f5 100644
                  WaylandUpdate::Init(tx) => {
                      self.tx = Some(tx);
                  }
-@@ -208,43 +556,217 @@ impl cosmic::Application for Minimize {
+@@ -200,40 +556,217 @@ impl cosmic::Application for Minimize {
                          }
  
                          self.apps = apps;
 -
--                        return iced::window::maximize(self.core.main_window_id().unwrap(), true);
+-                        return window::maximize(self.core.main_window_id().unwrap(), true);
                      }
                      ToplevelUpdate::Remove(handle) => {
 -                        let prev_was_empty = self.apps.is_empty();
@@ -694,10 +702,7 @@ index e58b6d02..d24f14f5 100644
 -                        let changed = prev_was_empty != self.apps.is_empty();
 -                        if self.apps.is_empty() && changed {
 -                            // hide the window
--                            return iced::window::minimize(
--                                self.core.main_window_id().unwrap(),
--                                true,
--                            );
+-                            return window::minimize(self.core.main_window_id().unwrap(), true);
 +                        // The menu acts on a window that is gone: close it.
 +                        if self.menu_popup.as_ref().is_some_and(|(_, h)| *h == handle) {
 +                            close_menu = self.close_menu();
@@ -909,7 +914,7 @@ index e58b6d02..d24f14f5 100644
              }
              Message::OpenOverflowPopup => {
                  if let Some(id) = self.overflow_popup.take() {
-@@ -296,21 +818,58 @@ impl cosmic::Application for Minimize {
+@@ -285,21 +818,58 @@ impl cosmic::Application for Minimize {
              Message::Surface(a) => {
                  return cosmic::task::message(cosmic::Action::Surface(a));
              }
@@ -975,10 +980,10 @@ index e58b6d02..d24f14f5 100644
          });
          let (width, _) = self.core.applet.suggested_size(false);
          let (major_padding, cross_padding) = self.core.applet.suggested_padding(false);
-@@ -323,25 +882,49 @@ impl cosmic::Application for Minimize {
+@@ -311,25 +881,50 @@ impl cosmic::Application for Minimize {
+         } else {
              (cross_padding, major_padding)
          };
-         let theme = self.core.system_theme().cosmic();
 -        let icon_buttons = self.apps[..max_icon_count].iter().map(|app| {
 -            self.core
 -                .applet
@@ -996,6 +1001,7 @@ index e58b6d02..d24f14f5 100644
 -                    None,
 -                )
 -                .into()
++        let theme = self.core.system_theme().cosmic();
 +        let main_id = self.core.main_window_id().unwrap();
 +        let preview_delay = if self
 +            .preview_left
@@ -1043,7 +1049,7 @@ index e58b6d02..d24f14f5 100644
              let icon = match self.core.applet.anchor {
                  PanelAnchor::Bottom => "go-up-symbolic",
                  PanelAnchor::Left => "go-next-symbolic",
-@@ -407,13 +990,13 @@ impl cosmic::Application for Minimize {
+@@ -395,13 +990,13 @@ impl cosmic::Application for Minimize {
          .into()
      }
  
@@ -1064,11 +1070,13 @@ index e58b6d02..d24f14f5 100644
          });
          let (width, _) = self.core.applet.suggested_size(false);
          let (major_padding, cross_padding) = self.core.applet.suggested_padding(false);
-@@ -427,16 +1010,22 @@ impl cosmic::Application for Minimize {
+@@ -413,16 +1008,24 @@ impl cosmic::Application for Minimize {
+         } else {
+             (cross_padding, major_padding)
          };
-         let theme = self.core.system_theme().cosmic();
-         let space_xxs = theme.space_xxs();
 -        let icon_buttons = self.apps[max_icon_count..].iter().map(|app| {
++        let theme = self.core.system_theme().cosmic();
++        let space_xxs = theme.space_xxs();
 +        let icon_buttons = apps[max_icon_count..].iter().enumerate().map(|(index, app)| {
              tooltip(
 -                Element::from(crate::window_image::WindowImage::new(
@@ -2182,7 +2190,7 @@ index c9d625b6..54ad6a34 100644
 +    Unmaximize(ExtForeignToplevelHandleV1),
  }
 diff --git a/cosmic-applet-minimize/src/window_image.rs b/cosmic-applet-minimize/src/window_image.rs
-index 3ff4075c..a105169a 100644
+index d7a0dcd0..af63ed92 100644
 --- a/cosmic-applet-minimize/src/window_image.rs
 +++ b/cosmic-applet-minimize/src/window_image.rs
 @@ -27,8 +27,9 @@ where

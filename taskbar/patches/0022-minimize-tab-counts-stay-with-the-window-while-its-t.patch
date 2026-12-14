@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Wed, 11 Nov 2026 10:45:37 +0100
-Subject: [PATCH 22/49] minimize: tab counts stay with the window while its
+Subject: [PATCH 22/50] minimize: tab counts stay with the window while its
  title changes
 
 Windows are matched to their tab counts by title, and the title often
@@ -18,7 +18,7 @@ dropped when the window closes.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index f95fc036..af3fca53 100644
+index d64a415f..e18f119b 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -98,6 +98,8 @@ struct Minimize {

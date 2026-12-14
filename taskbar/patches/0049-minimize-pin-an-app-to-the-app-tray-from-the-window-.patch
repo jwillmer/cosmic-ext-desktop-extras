@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Sun, 13 Dec 2026 02:14:33 +0100
-Subject: [PATCH 49/49] minimize: pin an app to the app tray from the window
+Subject: [PATCH 49/50] minimize: pin an app to the app tray from the window
  menu
 
 The App List hides an app while its window is in the taskbar, and with
@@ -25,7 +25,7 @@ index 6ac23dbf..baa88548 100644
      [one] 1 tab
     *[other] { $count } tabs
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index ab742ca4..2d8be7fd 100644
+index cce8adf9..9d3f5371 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -18,6 +18,7 @@ mod sizes;

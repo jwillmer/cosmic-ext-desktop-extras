@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Wed, 11 Nov 2026 21:15:45 +0100
-Subject: [PATCH 34/49] minimize: focused window item gets a solid background,
+Subject: [PATCH 34/50] minimize: focused window item gets a solid background,
  colours in a file
 
 At alpha 0.25 a dark accent (e.g. #004E8C) on the dark panel blends into a
@@ -221,7 +221,7 @@ index 853b84ad..9f6a9179 100644
  /// A file in `~/.config/minimize-ws`, parsed again when inotify reports a change or, without
  /// that, whenever its modification time changes.
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index 28549087..078b895a 100644
+index 52ae5b79..7c265106 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -15,6 +15,7 @@ pub(crate) mod wayland_subscription;

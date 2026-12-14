@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Fri, 13 Nov 2026 11:23:55 +0100
-Subject: [PATCH 39/49] minimize: panel items show their preview while the
+Subject: [PATCH 39/50] minimize: panel items show their preview while the
  overflow popup is open
 
 With the overflow popup open, hovering a window on the panel row showed
@@ -1035,7 +1035,7 @@ index db112ee3..6a9c3928 100644
          assert!(launchers.get("early", "", true).is_some());
          launchers.windows_changed(["early"]);
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index 3f9417db..7ca4370c 100644
+index 0476d607..f411a63f 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -1,6 +1,7 @@
@@ -1316,7 +1316,7 @@ index 3f9417db..7ca4370c 100644
 -                    self.tx = Some(tx);
 -                }
 -                WaylandUpdate::Finished => {
--                    panic!("Wayland Subscription ended...")
+-                    std::process::exit(1);
 -                }
 -                WaylandUpdate::Toplevel(t) => match t {
 -                    ToplevelUpdate::Add(toplevel_info) | ToplevelUpdate::Update(toplevel_info) => {

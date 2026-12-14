@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Mon, 14 Dec 2026 11:41:30 +0100
+Subject: [PATCH 50/50] taskbar: keep what COSMIC 1.12 changed in dragging and
+ shutdown
+
+A pinned app that is dragged shows once, at the mouse. The minimize applet
+exits when its Wayland thread ends, so that the panel starts it again.
+
+diff --git a/cosmic-app-list/src/app.rs b/cosmic-app-list/src/app.rs
+index 5fd32b6f..48313219 100755
+--- a/cosmic-app-list/src/app.rs
++++ b/cosmic-app-list/src/app.rs
+@@ -1124,7 +1124,7 @@ impl cosmic::Application for CosmicAppList {
+                     PanelAnchor::Left | PanelAnchor::Right => y as f32,
+                 };
+                 let num_pinned = self.shown_pinned_len();
+-                let index = index_in_list(num_pinned, item_size as f32, 4.0, None, pos_in_list);
++                let index = index_in_list(num_pinned, item_size as f32, 4.0, pos_in_list);
+                 self.dnd_offer = Some(DndOffer {
+                     preview_index: index,
+                     ..DndOffer::default()
+@@ -1146,13 +1146,7 @@ impl cosmic::Application for CosmicAppList {
+                     PanelAnchor::Left | PanelAnchor::Right => y as f32,
+                 };
+                 let num_pinned = self.shown_pinned_len();
+-                let index = index_in_list(
+-                    num_pinned,
+-                    item_size as f32,
+-                    4.0,
+-                    self.dnd_offer.as_ref().map(|o| o.preview_index),
+-                    pos_in_list,
+-                );
++                let index = index_in_list(num_pinned, item_size as f32, 4.0, pos_in_list);
+                 if let Some(o) = self.dnd_offer.as_mut() {
+                     o.preview_index = index;
+                 }
+@@ -1686,10 +1680,21 @@ impl cosmic::Application for CosmicAppList {
+             }
+         };
+         let (favorite_popup_cutoff, active_popup_cutoff) = self.panel_overflow_lengths();
++        let curr_dragging_id: Option<String> = self
++            .dnd_offer
++            .as_ref()
++            .and_then(|dnd_offer| dnd_offer.dock_item.as_ref())
++            .map(|dock_item| dock_item.original_app_id.clone());
+         let mut favorites: Vec<_> = self
+             .split_pinned(favorite_popup_cutoff)
+             .0
+             .into_iter()
++            // If dnd_offer is Some, then the user is dragging a favorite app icon. Don't add the icon here, it'll get inserted later at mouse position
++            .filter(|dock_item| {
++                curr_dragging_id
++                    .as_ref()
++                    .is_none_or(|dragging_id| dragging_id != &dock_item.original_app_id)
++            })
+             .map(|dock_item| {
+                 let filtered_is_focused = dock_item
+                     .toplevels
+diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
+index 9d3f5371..7ea0abfe 100644
+--- a/cosmic-applet-minimize/src/lib.rs
++++ b/cosmic-applet-minimize/src/lib.rs
+@@ -41,11 +41,10 @@ use cosmic::{
+     },
+     desktop::{IconSourceExt, fde},
+     iced::{
+-        self, Length, Limits, Subscription,
++        self, Alignment, Length, Limits, Rectangle, Subscription,
+         id::Id as WidgetId,
+-        platform_specific::shell::wayland::commands::popup::{
+-            destroy_popup, get_popup, reposition,
+-        },
++        platform_specific::shell::wayland::commands::popup::reposition,
++        theme,
+         widget::text,
+         window::{self},
+     },
+@@ -1250,7 +1249,7 @@ impl cosmic::Application for Minimize {
+                         self.tx = Some(tx);
+                     }
+                     WaylandUpdate::Finished => {
+-                        panic!("Wayland Subscription ended...")
++                        std::process::exit(1);
+                     }
+                     WaylandUpdate::Toplevel(t) => match t {
+                         ToplevelUpdate::Add(toplevel_info)

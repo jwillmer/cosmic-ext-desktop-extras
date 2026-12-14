@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Mon, 16 Nov 2026 14:35:26 +0100
-Subject: [PATCH 46/49] app-list: take no space when the taskbar shows every
+Subject: [PATCH 46/50] app-list: take no space when the taskbar shows every
  app
 
 With the taskbar running, the App List hides each app the taskbar
@@ -18,10 +18,10 @@ upstream's icon.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/cosmic-app-list/src/app.rs b/cosmic-app-list/src/app.rs
-index d18d77a7..b28a1d60 100755
+index 6f94df07..5fd32b6f 100755
 --- a/cosmic-app-list/src/app.rs
 +++ b/cosmic-app-list/src/app.rs
-@@ -1952,12 +1952,16 @@ impl cosmic::Application for CosmicAppList {
+@@ -1921,12 +1921,16 @@ impl cosmic::Application for CosmicAppList {
              !self.active_list.is_empty()
          };
          let show_pinned = has_pinned || self.dnd_offer.is_some() || self.is_listening_for_dnd;
@@ -38,7 +38,7 @@ index d18d77a7..b28a1d60 100755
          } else {
              vec![
                  icon::from_name("com.system76.CosmicAppList")
-@@ -1982,7 +1986,7 @@ impl cosmic::Application for CosmicAppList {
+@@ -1951,7 +1955,7 @@ impl cosmic::Application for CosmicAppList {
                      .width(w),
              ),
          };

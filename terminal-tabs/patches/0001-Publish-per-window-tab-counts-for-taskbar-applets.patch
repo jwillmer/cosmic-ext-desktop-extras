@@ -11,7 +11,7 @@ removed when the app exits.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/src/main.rs b/src/main.rs
-index 6d15512..1721bf6 100644
+index d84d300..d045c59 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -81,6 +81,8 @@ mod terminal_theme;
@@ -79,7 +79,7 @@ index 6d15512..1721bf6 100644
                  } else {
                      Task::none()
                  },
-@@ -1903,6 +1922,7 @@ impl Application for App {
+@@ -1891,6 +1910,7 @@ impl Application for App {
              modifiers: Modifiers::empty(),
              #[cfg(feature = "password_manager")]
              password_mgr: Default::default(),

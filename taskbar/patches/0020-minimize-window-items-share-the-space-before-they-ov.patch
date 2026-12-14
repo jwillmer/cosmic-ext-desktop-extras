@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Wed, 11 Nov 2026 10:20:38 +0100
-Subject: [PATCH 20/49] minimize: window items share the space before they
+Subject: [PATCH 20/50] minimize: window items share the space before they
  overflow
 
 Items were 180 px, and the count assumed icon-sized slots and kept at least
@@ -17,7 +17,7 @@ the other. The widths (180, 120 and 300 px) can be changed in
 ~/.config/minimize-ws/sizes.
 
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index fef45959..f95fc036 100644
+index 92349d54..d64a415f 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -13,6 +13,7 @@ pub(crate) mod wayland_handler;
@@ -173,7 +173,7 @@ index fef45959..f95fc036 100644
 -                            let major_axis_len =
 -                                (icon_size + spacing) * (pos.saturating_sub(1) as u32);
                              let rectangle = match app.core.applet.anchor {
-                                 PanelAnchor::Top | PanelAnchor::Bottom => iced::Rectangle {
+                                 PanelAnchor::Top | PanelAnchor::Bottom => Rectangle {
                                      x: major_axis_len as i32,
 @@ -979,6 +986,7 @@ impl cosmic::Application for Minimize {
                  let was_empty = self.visible_apps().is_empty();

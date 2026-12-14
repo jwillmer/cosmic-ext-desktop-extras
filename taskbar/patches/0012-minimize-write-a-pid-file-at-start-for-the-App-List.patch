@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Tue, 10 Nov 2026 22:58:24 +0100
-Subject: [PATCH 12/49] minimize: write a pid file at start for the App List
+Subject: [PATCH 12/50] minimize: write a pid file at start for the App List
 
 The App List hid the apps the taskbar shows whenever the taskbar binary
 was installed, also while the taskbar was not running. The taskbar now
@@ -11,7 +11,7 @@ writes its pid to $XDG_RUNTIME_DIR/minimize-ws/taskbar.pid (under
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index ad44e708..8f48f7ce 100644
+index 33b9b832..36941d76 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -9,6 +9,7 @@ pub(crate) mod wayland_handler;

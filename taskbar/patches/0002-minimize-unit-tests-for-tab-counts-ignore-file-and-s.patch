@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Tue, 10 Nov 2026 17:45:00 +0100
-Subject: [PATCH 02/49] minimize: unit tests for tab counts, ignore file and
+Subject: [PATCH 02/50] minimize: unit tests for tab counts, ignore file and
  short titles
 
 Split file IO from parsing so the logic can be tested: parse_session
@@ -235,7 +235,7 @@ index 8cf08313..b4504f96 100644
 +    }
 +}
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index d24f14f5..9e63f3d4 100644
+index 5996f7e8..59a25b1e 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -153,12 +153,7 @@ impl Minimize {

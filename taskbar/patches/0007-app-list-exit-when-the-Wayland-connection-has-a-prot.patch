@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Tue, 10 Nov 2026 22:42:03 +0100
-Subject: [PATCH 07/49] app-list: exit when the Wayland connection has a
+Subject: [PATCH 07/50] app-list: exit when the Wayland connection has a
  protocol error
 
 After a protocol error, dispatch keeps returning Ok without blocking, so
@@ -12,7 +12,7 @@ starts its handler again.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/cosmic-app-list/src/wayland_handler.rs b/cosmic-app-list/src/wayland_handler.rs
-index b9674dc8..795608c5 100644
+index f1e1b089..f03be5e3 100644
 --- a/cosmic-app-list/src/wayland_handler.rs
 +++ b/cosmic-app-list/src/wayland_handler.rs
 @@ -709,6 +709,13 @@ pub(crate) fn wayland_handler(

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Wed, 11 Nov 2026 10:54:26 +0100
-Subject: [PATCH 23/49] minimize: a title without a second row continues on it
+Subject: [PATCH 23/50] minimize: a title without a second row continues on it
  in row 2 style
 
 The wrapped second title line was 14 px at full colour, so it looked
@@ -17,7 +17,7 @@ one line, ellipsized. Both paths share one rows column.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index af3fca53..f9fc5d9f 100644
+index e18f119b..ec2e93ca 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -14,6 +14,7 @@ pub(crate) mod wayland_subscription;

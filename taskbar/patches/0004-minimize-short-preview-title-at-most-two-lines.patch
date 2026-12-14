@@ -1,11 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Tue, 10 Nov 2026 20:00:09 +0100
-Subject: [PATCH 04/49] minimize: short preview title, at most two lines
+Subject: [PATCH 04/50] minimize: short preview title, at most two lines
 
 
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index de5ecd8c..5f565d6d 100644
+index bf91c973..07501b7a 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -912,7 +912,7 @@ impl cosmic::Application for Minimize {

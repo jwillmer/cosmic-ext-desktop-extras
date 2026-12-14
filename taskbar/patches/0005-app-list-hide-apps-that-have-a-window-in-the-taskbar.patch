@@ -1,11 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Tue, 10 Nov 2026 20:11:07 +0100
-Subject: [PATCH 05/49] app-list: hide apps that have a window in the taskbar
+Subject: [PATCH 05/50] app-list: hide apps that have a window in the taskbar
 
 
 diff --git a/cosmic-app-list/src/app.rs b/cosmic-app-list/src/app.rs
-index 7267f0ff..aefb3273 100755
+index f9eeaa46..4e0f3adb 100755
 --- a/cosmic-app-list/src/app.rs
 +++ b/cosmic-app-list/src/app.rs
 @@ -1,6 +1,7 @@
@@ -31,8 +31,8 @@ index 7267f0ff..aefb3273 100755
 +    TaskbarHideTick,
  }
  
- fn index_in_list(
-@@ -697,8 +700,7 @@ impl CosmicAppList {
+ fn index_in_list(list_len: usize, item_size: f32, divider_size: f32, pos_in_list: f32) -> usize {
+@@ -667,8 +670,7 @@ impl CosmicAppList {
      /// Returns the length of the group in the favorite list after which items are displayed in a popup.
      /// Shrink the favorite list until it only has active windows, or until it fits in the length provided.
      fn panel_overflow_lengths(&self) -> (Option<usize>, Option<usize>) {
@@ -42,7 +42,7 @@ index 7267f0ff..aefb3273 100755
          let Some(mut max_major_axis_len) = self.core.applet.suggested_bounds.as_ref().map(|c| {
              // if we have a configure for width and height, we're in a overflow popup
              match self.core.applet.anchor {
-@@ -717,38 +719,13 @@ impl CosmicAppList {
+@@ -687,38 +689,13 @@ impl CosmicAppList {
              + self.core.applet.suggested_padding(true).0 * 2
              + applet_icon.icon_spacing as u16;
  
@@ -87,7 +87,7 @@ index 7267f0ff..aefb3273 100755
      }
  
      fn currently_active_toplevel(&self) -> Vec<ExtForeignToplevelHandleV1> {
-@@ -863,6 +840,7 @@ impl cosmic::Application for CosmicAppList {
+@@ -833,6 +810,7 @@ impl cosmic::Application for CosmicAppList {
              config,
              gpus,
              locales: Arc::from(get_languages_from_env()),
@@ -95,25 +95,35 @@ index 7267f0ff..aefb3273 100755
              ..Default::default()
          };
  
-@@ -1176,7 +1154,7 @@ impl cosmic::Application for CosmicAppList {
+@@ -1145,8 +1123,8 @@ impl cosmic::Application for CosmicAppList {
                      PanelAnchor::Top | PanelAnchor::Bottom => x as f32,
                      PanelAnchor::Left | PanelAnchor::Right => y as f32,
                  };
 -                let num_pinned = self.pinned_list.len();
+-                let index = index_in_list(num_pinned, item_size as f32, 4.0, pos_in_list);
 +                let num_pinned = self.shown_pinned_len();
-                 let index = index_in_list(num_pinned, item_size as f32, 4.0, None, pos_in_list);
++                let index = index_in_list(num_pinned, item_size as f32, 4.0, None, pos_in_list);
                  self.dnd_offer = Some(DndOffer {
                      preview_index: index,
-@@ -1198,7 +1176,7 @@ impl cosmic::Application for CosmicAppList {
+                     ..DndOffer::default()
+@@ -1167,8 +1145,14 @@ impl cosmic::Application for CosmicAppList {
                      PanelAnchor::Top | PanelAnchor::Bottom => x as f32,
                      PanelAnchor::Left | PanelAnchor::Right => y as f32,
                  };
 -                let num_pinned = self.pinned_list.len();
+-                let index = index_in_list(num_pinned, item_size as f32, 4.0, pos_in_list);
 +                let num_pinned = self.shown_pinned_len();
-                 let index = index_in_list(
-                     num_pinned,
-                     item_size as f32,
-@@ -1279,8 +1257,11 @@ impl cosmic::Application for CosmicAppList {
++                let index = index_in_list(
++                    num_pinned,
++                    item_size as f32,
++                    4.0,
++                    self.dnd_offer.as_ref().map(|o| o.preview_index),
++                    pos_in_list,
++                );
+                 if let Some(o) = self.dnd_offer.as_mut() {
+                     o.preview_index = index;
+                 }
+@@ -1242,8 +1226,11 @@ impl cosmic::Application for CosmicAppList {
                      dock_item.id = self.item_ctr;
  
                      if dock_item.desktop_info.exec().is_some() {
@@ -127,7 +137,7 @@ index 7267f0ff..aefb3273 100755
                          self.config.update_pinned(
                              self.pinned_list
                                  .iter()
-@@ -1607,7 +1588,7 @@ impl cosmic::Application for CosmicAppList {
+@@ -1570,7 +1557,7 @@ impl cosmic::Application for CosmicAppList {
                                      + 2 * app.core.applet.suggested_padding(false).0;
                                  let (_favorite_popup_cutoff, active_popup_cutoff) =
                                      app.panel_overflow_lengths();
@@ -136,7 +146,7 @@ index 7267f0ff..aefb3273 100755
                                      (active_popup_cutoff.unwrap_or_default()).saturating_sub(1),
                                  ) as f32;
                                  let popup_applet_size = applet_suggested_size as f32
-@@ -1675,7 +1656,7 @@ impl cosmic::Application for CosmicAppList {
+@@ -1638,7 +1625,7 @@ impl cosmic::Application for CosmicAppList {
                                      + 2 * app.core.applet.suggested_padding(false).0;
                                  let (favorite_popup_cutoff, _active_popup_cutoff) =
                                      app.panel_overflow_lengths();
@@ -145,7 +155,7 @@ index 7267f0ff..aefb3273 100755
                                      favorite_popup_cutoff.unwrap_or_default().saturating_sub(1),
                                  ) as f32;
                                  let popup_applet_size = applet_suggested_size as f32
-@@ -1710,6 +1691,7 @@ impl cosmic::Application for CosmicAppList {
+@@ -1673,6 +1660,7 @@ impl cosmic::Application for CosmicAppList {
              Message::Surface(a) => {
                  return cosmic::task::message(cosmic::Action::Surface(a));
              }
@@ -153,7 +163,7 @@ index 7267f0ff..aefb3273 100755
          }
  
          Task::none()
-@@ -1735,31 +1717,10 @@ impl cosmic::Application for CosmicAppList {
+@@ -1698,42 +1686,10 @@ impl cosmic::Application for CosmicAppList {
              }
          };
          let (favorite_popup_cutoff, active_popup_cutoff) = self.panel_overflow_lengths();
@@ -166,6 +176,11 @@ index 7267f0ff..aefb3273 100755
 -        } else {
 -            0
 -        };
+-        let curr_dragging_id: Option<String> = self
+-            .dnd_offer
+-            .as_ref()
+-            .and_then(|dnd_offer| dnd_offer.dock_item.as_ref())
+-            .map(|dock_item| dock_item.original_app_id.clone());
 -        let favorites: Vec<_> = self
 -            .pinned_list
 -            .iter()
@@ -182,6 +197,12 @@ index 7267f0ff..aefb3273 100755
 -        let mut favorites: Vec<_> = favorites[favorite_to_remove..]
 -            .iter()
 -            .rev()
+-            // If dnd_offer is Some, then the user is dragging a favorite app icon. Don't add the icon here, it'll get inserted later at mouse position
+-            .filter(|dock_item| {
+-                curr_dragging_id.as_ref().map_or(true, |dragging_id| {
+-                    dragging_id != &dock_item.original_app_id
+-                })
+-            })
 +        let mut favorites: Vec<_> = self
 +            .split_pinned(favorite_popup_cutoff)
 +            .0
@@ -189,7 +210,7 @@ index 7267f0ff..aefb3273 100755
              .map(|dock_item| {
                  let filtered_is_focused = dock_item
                      .toplevels
-@@ -1840,7 +1801,9 @@ impl cosmic::Application for CosmicAppList {
+@@ -1814,7 +1770,9 @@ impl cosmic::Application for CosmicAppList {
                      Some(&|info| self.is_on_current_monitor_and_workspace(info)),
                  ),
              );
@@ -200,7 +221,7 @@ index 7267f0ff..aefb3273 100755
              // show star indicating pinned_list is drag target
              favorites.push(
                  container(
-@@ -1860,16 +1823,14 @@ impl cosmic::Application for CosmicAppList {
+@@ -1834,16 +1792,14 @@ impl cosmic::Application for CosmicAppList {
                      self.is_on_current_monitor_and_workspace(toplevel_info)
                  })
              })
@@ -222,7 +243,7 @@ index 7267f0ff..aefb3273 100755
                  .iter()
                  .map(|dock_item| {
                      let filtered_is_focused = dock_item
-@@ -1984,13 +1945,18 @@ impl cosmic::Application for CosmicAppList {
+@@ -1958,13 +1914,18 @@ impl cosmic::Application for CosmicAppList {
              .on_motion(Message::DndMotion)
              .on_leave(|| Message::DndLeave);
  
@@ -245,7 +266,7 @@ index 7267f0ff..aefb3273 100755
              vec![active]
          } else {
              vec![
-@@ -2016,7 +1982,7 @@ impl cosmic::Application for CosmicAppList {
+@@ -1990,7 +1951,7 @@ impl cosmic::Application for CosmicAppList {
                      .width(w),
              ),
          };
@@ -254,7 +275,7 @@ index 7267f0ff..aefb3273 100755
              let suggested_size = self.core.applet.suggested_size(false);
              content = content.width(suggested_size.0).height(suggested_size.1);
          }
-@@ -2280,18 +2246,16 @@ impl cosmic::Application for CosmicAppList {
+@@ -2254,18 +2215,16 @@ impl cosmic::Application for CosmicAppList {
                          self.is_on_current_monitor_and_workspace(toplevel_info)
                      })
                  })
@@ -278,7 +299,7 @@ index 7267f0ff..aefb3273 100755
                  .map(|dock_item| {
                      let filtered_is_focused = dock_item
                          .toplevels
-@@ -2371,34 +2335,10 @@ impl cosmic::Application for CosmicAppList {
+@@ -2345,34 +2304,10 @@ impl cosmic::Application for CosmicAppList {
              let dot_radius = theme.cosmic().radius_xs();
              // show the overflow popup for favorites list
  
@@ -317,7 +338,7 @@ index 7267f0ff..aefb3273 100755
                  .map(|dock_item| {
                      let filtered_is_focused = dock_item
                          .toplevels
-@@ -2497,6 +2437,7 @@ impl cosmic::Application for CosmicAppList {
+@@ -2471,6 +2406,7 @@ impl cosmic::Application for CosmicAppList {
                  }
                  Message::ConfigUpdated(u.config)
              }),
@@ -325,7 +346,7 @@ index 7267f0ff..aefb3273 100755
          ])
      }
  
-@@ -2547,3 +2488,33 @@ impl AsMimeTypes for DndPathBuf {
+@@ -2521,3 +2457,33 @@ impl AsMimeTypes for DndPathBuf {
          Some(Cow::Owned(self.0.to_str()?.as_bytes().to_vec()))
      }
  }

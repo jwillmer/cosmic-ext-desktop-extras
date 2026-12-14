@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Wed, 11 Nov 2026 11:37:10 +0100
-Subject: [PATCH 29/49] app-list: reload the taskbar ignore file on inotify
+Subject: [PATCH 29/50] app-list: reload the taskbar ignore file on inotify
  instead of every 2 s
 
 The App List re-read ~/.config/minimize-ws/ignore every 2 s whether or
@@ -15,7 +15,7 @@ crashed leaves its pid file behind, so no file event reports it.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/cosmic-app-list/src/app.rs b/cosmic-app-list/src/app.rs
-index aefb3273..d18d77a7 100755
+index 4e0f3adb..6f94df07 100755
 --- a/cosmic-app-list/src/app.rs
 +++ b/cosmic-app-list/src/app.rs
 @@ -421,7 +421,7 @@ pub enum Message {
@@ -26,8 +26,8 @@ index aefb3273..d18d77a7 100755
 +    TaskbarHide(taskbar_hide::Update),
  }
  
- fn index_in_list(
-@@ -1691,7 +1691,7 @@ impl cosmic::Application for CosmicAppList {
+ fn index_in_list(list_len: usize, item_size: f32, divider_size: f32, pos_in_list: f32) -> usize {
+@@ -1660,7 +1660,7 @@ impl cosmic::Application for CosmicAppList {
              Message::Surface(a) => {
                  return cosmic::task::message(cosmic::Action::Surface(a));
              }
@@ -36,7 +36,7 @@ index aefb3273..d18d77a7 100755
          }
  
          Task::none()
-@@ -2437,7 +2437,7 @@ impl cosmic::Application for CosmicAppList {
+@@ -2406,7 +2406,7 @@ impl cosmic::Application for CosmicAppList {
                  }
                  Message::ConfigUpdated(u.config)
              }),

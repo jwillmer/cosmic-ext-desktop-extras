@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Wed, 11 Nov 2026 10:57:39 +0100
-Subject: [PATCH 25/49] minimize: a press on the panel closes the overflow
+Subject: [PATCH 25/50] minimize: a press on the panel closes the overflow
  popup
 
 Upstream left CloseOverflowPopup as todo!(), so pressing the taskbar while
@@ -9,7 +9,7 @@ the overflow popup was open made the applet panic. It now closes the popup
 and a preview opened from it.
 
 diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
-index 01fa6b10..ec5e0ea5 100644
+index 396d07d5..974e3acc 100644
 --- a/cosmic-applet-minimize/src/lib.rs
 +++ b/cosmic-applet-minimize/src/lib.rs
 @@ -1045,7 +1045,14 @@ impl cosmic::Application for Minimize {
