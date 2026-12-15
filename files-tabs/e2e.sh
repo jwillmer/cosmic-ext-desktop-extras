@@ -5,7 +5,8 @@
 #   files-tabs/e2e.sh [binary]     default: the last build, else the installed one
 #
 # E2E_DIR=<folder>   where the copies go, for example on a network share (default: a temp folder)
-# E2E_MB=<n>         size of each of the three test files (default 3000; about 100 for a slow target)
+# E2E_MB=<n>         size of each of the three test files (default 3000; about 100 for a slow target).
+#                    On a fast disk keep the default: small files finish before the waiting steps look.
 # E2E_KEEP=1         keep the screenshots and logs
 #
 # Needs: sudo apt install sway wtype grim. Results are read from the files and the transfer journal,
