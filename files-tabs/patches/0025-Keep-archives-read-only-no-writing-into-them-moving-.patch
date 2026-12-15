@@ -1,0 +1,645 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 15 Dec 2026 02:30:38 +0100
+Subject: [PATCH 25/29] Keep archives read-only: no writing into them, moving
+ out copies
+
+Inside a browsed zip or tar archive, Files no longer offers anything that
+would change it: paste, cut, rename, move to, delete, new folder or file,
+compress, extract here and permission edits are hidden or turned off, in
+the menus, the shortcuts and the file dialogs. Nothing can be dropped into
+an archive. Dragging files out of an archive copies them, and any move
+out of one, however it was started, becomes a copy.
+
+diff --git a/src/app.rs b/src/app.rs
+index 6657fe3..3417901 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1365,6 +1365,14 @@ impl App {
+         let mut trash_paths = Vec::new();
+ 
+         for path in paths {
++            // A browsed archive is read-only, also for a drop onto the trash
++            if crate::archive_browse::is_inside_archive(&path) {
++                log::warn!(
++                    "not deleting {}: browsed archives are read-only",
++                    path.display()
++                );
++                continue;
++            }
+             //TODO: is there a smarter way to check this? (like checking for trash folders)
+             let can_trash = match path.metadata() {
+                 Ok(metadata) => matches!(FsKind::new(&metadata), FsKind::Local),
+@@ -1414,6 +1422,10 @@ impl App {
+     }
+ 
+     fn operation(&mut self, operation: Operation) -> Task<Message> {
++        // Browsed archives are read-only: a move out of one copies, a write into one is refused
++        let Some(operation) = crate::archive_browse::guard(operation) else {
++            return Task::none();
++        };
+         let queued = is_queued(&operation);
+         let transfer = queued
+             .then(transfer::default_dir)
+@@ -2003,6 +2015,18 @@ impl App {
+             })
+     }
+ 
++    /// Whether an action on the tab's selection or folder would write into a browsed archive,
++    /// which is read-only.
++    fn writes_into_archive(&self, entity_opt: Option<Entity>) -> bool {
++        let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
++        self.tab_model
++            .data::<Tab>(entity)
++            .is_some_and(|tab| tab.location.is_read_only())
++            || self
++                .selected_paths(entity_opt)
++                .any(|path| crate::archive_browse::is_inside_archive(&path))
++    }
++
+     fn set_cut(&mut self, entity_opt: Option<Entity>) {
+         let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+         if let Some(tab) = self.tab_model.data_mut::<Tab>(entity) {
+@@ -3569,6 +3593,9 @@ impl Application for App {
+                 }
+             },
+             Message::Compress(entity_opt) => {
++                if self.writes_into_archive(entity_opt) {
++                    return Task::none();
++                }
+                 let paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 if let Some(current_path) = paths.first()
+                     && let Some(destination) = current_path.parent().zip(current_path.file_stem())
+@@ -3662,6 +3689,9 @@ impl Application for App {
+                 self.file_dialog_opt = None;
+             }
+             Message::Cut(entity_opt) => {
++                if self.writes_into_archive(entity_opt) {
++                    return Task::none();
++                }
+                 self.set_cut(entity_opt);
+                 let paths = self.selected_paths(entity_opt);
+                 self.clipboard_cache = ClipboardCache::Files(ClipboardPaste {
+@@ -3690,6 +3720,9 @@ impl Application for App {
+                 }
+             }
+             Message::Delete(entity_opt) => {
++                if self.writes_into_archive(entity_opt) {
++                    return Task::none();
++                }
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 if let Some(tab) = self.tab_model.data::<Tab>(entity) {
+                     if tab.location.is_trash() {
+@@ -3995,6 +4028,9 @@ impl Application for App {
+                 ]);
+             }
+             Message::ExtractHere(entity_opt) => {
++                if self.writes_into_archive(entity_opt) {
++                    return Task::none();
++                }
+                 let paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 if let Some(destination) = paths
+                     .first()
+@@ -4256,6 +4292,9 @@ impl Application for App {
+                 }
+             }
+             Message::MoveTo(entity_opt) => {
++                if self.writes_into_archive(entity_opt) {
++                    return Task::none();
++                }
+                 let selected_paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 return self.move_to(&selected_paths);
+             }
+@@ -4346,6 +4385,9 @@ impl Application for App {
+                 }
+             }
+             Message::NewItem(entity_opt, dir) => {
++                if self.writes_into_archive(entity_opt) {
++                    return Task::none();
++                }
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 if let Some(tab) = self.tab_model.data_mut::<Tab>(entity)
+                     && let Some(path) = tab.location.path_opt()
+@@ -4595,6 +4637,9 @@ impl Application for App {
+                 }
+             }
+             Message::Paste(entity_opt) => {
++                if self.writes_into_archive(entity_opt) {
++                    return Task::none();
++                }
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 if let Some(tab) = self.tab_model.data_mut::<Tab>(entity)
+                     && let Some(path) = tab.location.path_opt()
+@@ -4925,6 +4970,9 @@ impl Application for App {
+                 self.start_next_operation();
+             }
+             Message::PermanentlyDelete(entity_opt) => {
++                if self.writes_into_archive(entity_opt) {
++                    return Task::none();
++                }
+                 let paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 if !paths.is_empty() {
+                     return self.push_dialog(
+@@ -5009,6 +5057,9 @@ impl Application for App {
+                 return Task::batch([self.rescan_trash(), self.update_desktop()]);
+             }
+             Message::Rename(entity_opt) => {
++                if self.writes_into_archive(entity_opt) {
++                    return Task::none();
++                }
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 if let Some(tab) = self.tab_model.data_mut::<Tab>(entity)
+                     && let Some(items) = tab.items_opt()
+diff --git a/src/archive_browse.rs b/src/archive_browse.rs
+index d92cb20..896c42f 100644
+--- a/src/archive_browse.rs
++++ b/src/archive_browse.rs
+@@ -4,6 +4,7 @@
+ //! `$XDG_RUNTIME_DIR/gvfs/archive:host=<escaped file URI>`. Everything archive-specific is
+ //! derived from that path by [`parse`].
+ 
++use crate::operation::Operation;
+ use mime_guess::Mime;
+ use std::ffi::{OsStr, OsString};
+ use std::io::Read;
+@@ -88,6 +89,45 @@ pub fn is_inside_archive(path: &Path) -> bool {
+     parse(path).is_some()
+ }
+ 
++/// Keeps mounted archives unchanged. Turns a move out of an archive into a copy, so the
++/// archive keeps its files, and refuses with `None` an operation that writes into one.
++///
++/// The menus and drop targets already offer nothing that writes into an archive; this is the
++/// last check before an operation starts, whatever created it.
++pub fn guard(operation: Operation) -> Option<Operation> {
++    let inside = |path: &PathBuf| is_inside_archive(path);
++    let refused = match &operation {
++        Operation::Compress { to, .. }
++        | Operation::Copy { to, .. }
++        | Operation::Extract { to, .. } => inside(to),
++        Operation::Delete { paths } => paths.iter().any(inside),
++        Operation::PermanentlyDelete { paths } => paths.iter().any(inside),
++        Operation::Move { to, .. } => inside(to),
++        Operation::NewFile { path }
++        | Operation::NewFolder { path }
++        | Operation::SetExecutableAndLaunch { path }
++        | Operation::SetPermissions { path, .. } => inside(path),
++        Operation::Rename { from, to } => inside(from) || inside(to),
++        Operation::DeleteTrash { .. }
++        | Operation::EmptyTrash
++        | Operation::RemoveFromRecents { .. }
++        | Operation::Restore { .. }
++        | Operation::TestArchive { .. } => false,
++    };
++    if refused {
++        log::warn!("refused to change a browsed archive, it is read-only: {operation:?}");
++        return None;
++    }
++    match operation {
++        // All sources are copied, also those outside the archive: one drag or paste stays one
++        // operation, and a copy loses nothing
++        Operation::Move { paths, to, .. } if paths.iter().any(inside) => {
++            Some(Operation::Copy { paths, to })
++        }
++        operation => Some(operation),
++    }
++}
++
+ /// The FUSE directory of a mounted archive URI, asked from GVFS. Blocks on a D-Bus call.
+ #[cfg(feature = "gvfs")]
+ pub fn fuse_root(uri: &str) -> Option<PathBuf> {
+@@ -257,6 +297,116 @@ mod tests {
+         assert!(is_inside_archive(&root.join("sub")));
+     }
+ 
++    #[test]
++    fn archive_locations_are_read_only() {
++        use crate::location::Location;
++        let root = fuse_dir(&mount_uri(Path::new("/tmp/data/t.zip")));
++        assert!(Location::Path(root.join("sub")).is_read_only());
++        assert!(!Location::Path(root.join("sub")).supports_paste());
++        assert!(!Location::Path(PathBuf::from("/tmp/data")).is_read_only());
++        assert!(Location::Path(PathBuf::from("/tmp/data")).supports_paste());
++        assert!(!Location::Trash.is_read_only());
++    }
++
++    #[test]
++    fn moving_out_copies() {
++        let root = fuse_dir(&mount_uri(Path::new("/tmp/data/t.zip")));
++        let paths = vec![root.join("a.txt"), PathBuf::from("/home/user/b.txt")];
++        let to = PathBuf::from("/home/user/out");
++        assert_eq!(
++            guard(Operation::Move {
++                paths: paths.clone(),
++                to: to.clone(),
++                cross_device_copy: true,
++            }),
++            Some(Operation::Copy { paths, to })
++        );
++    }
++
++    #[test]
++    fn plain_operations_pass() {
++        let operation = Operation::Move {
++            paths: vec![PathBuf::from("/home/user/a.txt")],
++            to: PathBuf::from("/home/user/out"),
++            cross_device_copy: false,
++        };
++        assert_eq!(guard(operation.clone()), Some(operation));
++        let root = fuse_dir(&mount_uri(Path::new("/tmp/data/t.zip")));
++        // Reading from an archive is fine
++        for operation in [
++            Operation::Copy {
++                paths: vec![root.join("a.txt")],
++                to: PathBuf::from("/home/user/out"),
++            },
++            Operation::Extract {
++                paths: vec![root.join("inner.zip")].into(),
++                to: PathBuf::from("/home/user/out"),
++                password: None,
++            },
++        ] {
++            assert_eq!(guard(operation.clone()), Some(operation));
++        }
++    }
++
++    #[test]
++    fn writing_into_an_archive_is_refused() {
++        let root = fuse_dir(&mount_uri(Path::new("/tmp/data/t.zip")));
++        let outside = PathBuf::from("/home/user/a.txt");
++        let inside = root.join("sub/a.txt");
++        for operation in [
++            Operation::Copy {
++                paths: vec![outside.clone()],
++                to: root.clone(),
++            },
++            Operation::Move {
++                paths: vec![outside.clone()],
++                to: root.join("sub"),
++                cross_device_copy: false,
++            },
++            Operation::Move {
++                paths: vec![inside.clone()],
++                to: root.clone(),
++                cross_device_copy: false,
++            },
++            Operation::Delete {
++                paths: vec![inside.clone()],
++            },
++            Operation::PermanentlyDelete {
++                paths: vec![outside.clone(), inside.clone()].into(),
++            },
++            Operation::Rename {
++                from: inside.clone(),
++                to: root.join("sub/b.txt"),
++            },
++            Operation::NewFolder {
++                path: root.join("new"),
++            },
++            Operation::NewFile {
++                path: root.join("new.txt"),
++            },
++            Operation::Compress {
++                paths: vec![inside.clone()],
++                to: root.join("sub"),
++                archive_type: Default::default(),
++                password: None,
++            },
++            Operation::Extract {
++                paths: vec![outside.clone()].into(),
++                to: root.clone(),
++                password: None,
++            },
++            Operation::SetPermissions {
++                path: inside.clone(),
++                mode: 0o644,
++            },
++            Operation::SetExecutableAndLaunch {
++                path: inside.clone(),
++            },
++        ] {
++            assert_eq!(guard(operation.clone()), None, "{operation:?}");
++        }
++    }
++
+     #[test]
+     fn other_paths_are_not_archives() {
+         for path in [
+diff --git a/src/dialog.rs b/src/dialog.rs
+index d0bf086..a48cf34 100644
+--- a/src/dialog.rs
++++ b/src/dialog.rs
+@@ -660,7 +660,10 @@ impl App {
+             )
+             .padding(0)
+             .on_press_maybe(if self.flags.kind.save() {
+-                if let DialogKind::SaveFile { filename } = &self.flags.kind {
++                // Nothing can be saved into a browsed archive, it is read-only
++                if let DialogKind::SaveFile { filename } = &self.flags.kind
++                    && !self.tab.location.is_read_only()
++                {
+                     (!filename.is_empty()).then_some(Message::Save(false))
+                 } else {
+                     None
+@@ -1227,7 +1230,9 @@ impl Application for App {
+         if self.flags.kind.save() || self.flags.kind.is_dir() {
+             elements.push(
+                 widget::button::icon(widget::icon::from_name("folder-new-symbolic"))
+-                    .on_press(Message::NewFolder)
++                    .on_press_maybe(
++                        (!self.tab.location.is_read_only()).then_some(Message::NewFolder),
++                    )
+                     .padding(8)
+                     .into(),
+             );
+@@ -1531,7 +1536,9 @@ impl Application for App {
+                 }
+             }
+             Message::NewFolder => {
+-                if let Some(path) = self.tab.location.path_opt() {
++                if let Some(path) = self.tab.location.path_opt()
++                    && !self.tab.location.is_read_only()
++                {
+                     self.dialog_pages.push_back(DialogPage::NewFolder {
+                         parent: path.clone(),
+                         name: String::new(),
+@@ -1671,6 +1678,12 @@ impl Application for App {
+                         let message =
+                             Message::TabMessage(tab::Message::Location(Location::Path(path)));
+                         return self.update(message);
++                    } else if self.tab.location.is_read_only() {
++                        log::warn!(
++                            "not saving {}: browsed archives are read-only",
++                            path.display()
++                        );
++                        return Task::none();
+                     } else if !replace && path.exists() {
+                         self.dialog_pages.push_back(DialogPage::Replace {
+                             filename: filename.clone(),
+diff --git a/src/item/mod.rs b/src/item/mod.rs
+index 34f5d34..826d72a 100644
+--- a/src/item/mod.rs
++++ b/src/item/mod.rs
+@@ -706,8 +706,12 @@ impl Item {
+                 )));
+             }
+ 
++            // No permission edits inside a browsed archive, it is read-only
+             #[cfg(unix)]
+-            if let Some(path) = self.path_opt() {
++            if let Some(path) = self
++                .path_opt()
++                .filter(|path| !crate::archive_browse::is_inside_archive(path))
++            {
+                 use std::os::unix::fs::MetadataExt;
+ 
+                 let mode = metadata.mode();
+diff --git a/src/location.rs b/src/location.rs
+index ea7c577..259059f 100644
+--- a/src/location.rs
++++ b/src/location.rs
+@@ -274,7 +274,7 @@ impl Location {
+         )
+     }
+ 
+-    /// Returns true if this location supports paste operations (not Trash)
++    /// Returns true if this location supports paste operations (not Trash, not inside an archive)
+     pub fn supports_paste(&self) -> bool {
+         matches!(
+             self,
+@@ -283,7 +283,14 @@ impl Location {
+                 | Self::Search(..)
+                 | Self::Recents
+                 | Self::Network(_, _, Some(_))
+-        )
++        ) && !self.is_read_only()
++    }
++
++    /// Whether nothing may be written here: a folder inside a browsed archive, which GVFS
++    /// mounts read-only.
++    pub fn is_read_only(&self) -> bool {
++        self.path_opt()
++            .is_some_and(|path| crate::archive_browse::is_inside_archive(path))
+     }
+ }
+ 
+diff --git a/src/menu.rs b/src/menu.rs
+index f44c02a..6696046 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -62,6 +62,8 @@ pub fn context_menu(
+ 
+     // Allow paste when clipboard has data and we're in a location that supports it
+     let can_paste = clipboard_paste_available && tab.location.supports_paste();
++    // Inside a browsed archive, nothing that writes is offered
++    let read_only = tab.location.is_read_only();
+ 
+     let (sort_name, sort_direction, _) = tab.sort_options();
+     let sort_item = |label: String, variant| {
+@@ -199,15 +201,19 @@ pub fn context_menu(
+                     );
+                 }
+                 children.push(menu::Item::Divider);
+-                children.push(menu_item(fl!("rename"), Action::Rename));
+-                children.push(menu_item(fl!("cut"), Action::Cut));
++                if !read_only {
++                    children.push(menu_item(fl!("rename"), Action::Rename));
++                    children.push(menu_item(fl!("cut"), Action::Cut));
++                }
+                 if modifiers.shift() && !modifiers.control() {
+                     children.push(menu_item(fl!("copy-path"), Action::CopyPath));
+                 } else {
+                     children.push(menu_item(fl!("copy"), Action::Copy));
+                 }
+                 // Should this simply bypass trash and remove the shortcut?
+-                children.push(menu_item(fl!("move-to-trash"), Action::Delete));
++                if !read_only {
++                    children.push(menu_item(fl!("move-to-trash"), Action::Delete));
++                }
+                 let action_items = context_action_items(selected, selected_dir);
+                 if !action_items.is_empty() {
+                     children.push(menu::Item::Divider);
+@@ -243,7 +249,7 @@ pub fn context_menu(
+                     children.extend(action_items);
+                 }
+                 children.push(menu::Item::Divider);
+-                if selected_mount_point == 0 {
++                if selected_mount_point == 0 && !read_only {
+                     children.push(menu_item(fl!("rename"), Action::Rename));
+                     children.push(menu_item(fl!("cut"), Action::Cut));
+                 }
+@@ -252,7 +258,7 @@ pub fn context_menu(
+                 } else {
+                     children.push(menu_item(fl!("copy"), Action::Copy));
+                 }
+-                if selected_mount_point == 0 {
++                if selected_mount_point == 0 && !read_only {
+                     children.push(menu_item(fl!("move-to"), Action::MoveTo));
+                 }
+                 children.push(menu_item(fl!("copy-to"), Action::CopyTo));
+@@ -263,13 +269,17 @@ pub fn context_menu(
+                 children.push(menu::Item::Divider);
+                 selected_types.retain(|t| !crate::archive::is_supported(t));
+                 if selected_types.is_empty() {
+-                    children.push(menu_item(fl!("extract-here"), Action::ExtractHere));
++                    if !read_only {
++                        children.push(menu_item(fl!("extract-here"), Action::ExtractHere));
++                    }
+                     children.push(menu_item(fl!("extract-to"), Action::ExtractTo));
+                     if crate::sevenzip::program().is_some() {
+                         children.push(menu_item(fl!("test-archive"), Action::TestArchive));
+                     }
+                 }
+-                children.push(menu_item(fl!("compress"), Action::Compress));
++                if !read_only {
++                    children.push(menu_item(fl!("compress"), Action::Compress));
++                }
+                 children.push(menu::Item::Divider);
+ 
+                 //TODO: Print?
+@@ -296,7 +306,9 @@ pub fn context_menu(
+                         ));
+                         children.push(menu::Item::Divider);
+                     }
+-                    if selected_mount_point == 0 {
++                    if read_only {
++                        // Nothing to delete in a read-only archive
++                    } else if selected_mount_point == 0 {
+                         if modifiers.shift() && !modifiers.control() {
+                             children.push(menu_item(
+                                 fl!("delete-permanently"),
+@@ -313,8 +325,10 @@ pub fn context_menu(
+                 //TODO: need better designs for menu with no selection
+                 //TODO: have things like properties but they apply to the folder?
+                 if tab.location != Location::Recents {
+-                    children.push(menu_item(fl!("new-folder"), Action::NewFolder));
+-                    children.push(menu_item(fl!("new-file"), Action::NewFile));
++                    if !read_only {
++                        children.push(menu_item(fl!("new-folder"), Action::NewFolder));
++                        children.push(menu_item(fl!("new-file"), Action::NewFile));
++                    }
+                     children.push(menu_item(fl!("open-in-terminal"), Action::OpenTerminal));
+                     children.push(menu::Item::Divider);
+                 }
+@@ -383,7 +397,7 @@ pub fn context_menu(
+                 children.extend(other_view_item());
+                 children.push(menu_item(fl!("show-details"), Action::Preview));
+             } else {
+-                if dialog_kind.save() {
++                if dialog_kind.save() && !read_only {
+                     children.push(menu_item(fl!("new-folder"), Action::NewFolder));
+                 }
+                 if tab.mode.multiple() {
+@@ -616,6 +630,8 @@ pub fn menu_bar<'a>(
+         )
+     };
+     let in_trash = tab_opt.is_some_and(|tab| tab.location.is_trash());
++    // Inside a browsed archive, nothing that writes is offered
++    let writable = !tab_opt.is_some_and(|tab| tab.location.is_read_only());
+ 
+     let mut selected_dir = 0;
+     let mut selected = 0;
+@@ -659,8 +675,8 @@ pub fn menu_bar<'a>(
+                     vec![
+                         menu::Item::Button(fl!("new-tab"), None, Action::TabNew),
+                         menu::Item::Button(fl!("new-window"), None, Action::WindowNew),
+-                        menu::Item::Button(fl!("new-folder"), None, Action::NewFolder),
+-                        menu::Item::Button(fl!("new-file"), None, Action::NewFile),
++                        menu_button_optional(fl!("new-folder"), Action::NewFolder, writable),
++                        menu_button_optional(fl!("new-file"), Action::NewFile, writable),
+                         menu_button_optional(
+                             fl!("open"),
+                             Action::Open,
+@@ -673,7 +689,11 @@ pub fn menu_bar<'a>(
+                             selected == 1,
+                         ),
+                         menu::Item::Divider,
+-                        menu_button_optional(fl!("rename"), Action::Rename, selected > 0),
++                        menu_button_optional(
++                            fl!("rename"),
++                            Action::Rename,
++                            selected > 0 && writable,
++                        ),
+                         menu::Item::Divider,
+                         menu::Item::Button(fl!("reload-folder"), None, Action::Reload),
+                         menu::Item::Divider,
+@@ -688,7 +708,11 @@ pub fn menu_bar<'a>(
+                             Action::RestoreFromTrash,
+                             selected > 0 && in_trash,
+                         ),
+-                        menu_button_optional(delete_item, delete_item_action, selected > 0),
++                        menu_button_optional(
++                            delete_item,
++                            delete_item_action,
++                            selected > 0 && writable,
++                        ),
+                         menu::Item::Divider,
+                         menu::Item::Button(fl!("close-tab"), None, Action::TabClose),
+                         menu::Item::Button(fl!("quit"), None, Action::WindowClose),
+@@ -697,9 +721,13 @@ pub fn menu_bar<'a>(
+                 (
+                     (fl!("edit")),
+                     vec![
+-                        menu_button_optional(fl!("cut"), Action::Cut, selected > 0),
++                        menu_button_optional(fl!("cut"), Action::Cut, selected > 0 && writable),
+                         menu_button_optional(fl!("copy"), Action::Copy, selected > 0),
+-                        menu_button_optional(fl!("move-to"), Action::MoveTo, selected > 0),
++                        menu_button_optional(
++                            fl!("move-to"),
++                            Action::MoveTo,
++                            selected > 0 && writable,
++                        ),
+                         menu_button_optional(fl!("copy-to"), Action::CopyTo, selected > 0),
+                         menu_button_optional(fl!("toggle-mark"), Action::ToggleMark, selected > 0),
+                         menu_button_optional(fl!("paste"), Action::Paste, can_paste),
+diff --git a/src/tab.rs b/src/tab.rs
+index ac1f1c3..1fc1fd6 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -2870,6 +2870,10 @@ impl Tab {
+         location: &Location,
+         element: impl Into<Element<'a, Message>>,
+     ) -> Element<'a, Message> {
++        // Nothing can be dropped into a browsed archive, it is read-only
++        if location.is_read_only() {
++            return element.into();
++        }
+         let location1 = location.clone();
+         let location2 = location.clone();
+         let location3 = location.clone();
+@@ -4160,8 +4164,12 @@ impl Tab {
+                     .collect::<Box<[PathBuf]>>()
+             })
+             .unwrap_or_default();
+-        let item_view =
++        let mut item_view =
+             DndSource::<Message, ClipboardCopy>::with_id(item_view, Id::new("tab-view"));
++        // A browsed archive is read-only, so its files can only be copied out, never moved
++        if self.location.is_read_only() {
++            item_view = item_view.action(DndAction::Copy);
++        }
+ 
+         let view = self.config.view;
+         let item_view = match drag_list {
+@@ -4313,6 +4321,10 @@ impl Tab {
+             });
+         }
+ 
++        // Nothing can be dropped into a browsed archive, it is read-only
++        if self.location.is_read_only() {
++            return tab_view.into();
++        }
+         let tab_location_2 = self.location.clone();
+         let tab_location_3 = self.location.clone();
+         let dnd_dest = DndDestination::for_data(tab_view, move |data, action| {
+@@ -4508,8 +4520,9 @@ impl Tab {
+             }
+         }
+ 
++        // No permission edits inside a browsed archive, it is read-only
+         #[cfg(unix)]
+-        {
++        if !self.location.is_read_only() {
+             // Only return mode part if it's the only one
+             fn selected_mode_part(mut modes: BTreeSet<u32>) -> Option<usize> {
+                 match (modes.pop_first(), modes.pop_first()) {

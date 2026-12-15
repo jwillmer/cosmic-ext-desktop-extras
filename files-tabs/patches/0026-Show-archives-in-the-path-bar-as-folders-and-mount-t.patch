@@ -1,0 +1,765 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 15 Dec 2026 08:46:20 +0100
+Subject: [PATCH 26/29] Show archives in the path bar as folders and mount them
+ again on Back
+
+Inside a browsed zip or tar archive, the path bar, the window title and
+the tab now show the archive file's name and the real folders that hold
+it, like "Home > Downloads > Mein Paket.zip > Ordner", instead of the
+GVFS mount folder. The location field shows and accepts the same path.
+Going up from the archive's root lands in the folder that holds it, with
+the archive selected.
+
+Back and Forward into an archive that was unmounted in the meantime mount
+it again first; if that fails, the folder holding the archive opens.
+Folders and files inside an archive are not added to the sidebar or to
+recent files, since they are gone once the archive is unmounted.
+
+diff --git a/src/app.rs b/src/app.rs
+index 3417901..d80067a 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -350,7 +350,13 @@ pub enum Message {
+     AppTheme(AppTheme),
+     /// An archive opened from a tab was mounted (FUSE directory, and whether this process
+     /// mounted it), or could not be mounted.
+-    ArchiveMounted(Option<Entity>, PathBuf, Result<(PathBuf, bool), String>),
++    /// Where to return to is set when going back into an archive that was unmounted since.
++    ArchiveMounted(
++        Option<Entity>,
++        PathBuf,
++        Option<tab::ArchiveReturn>,
++        Result<(PathBuf, bool), String>,
++    ),
+     CloseToast(widget::ToastId),
+     Compress(Option<Entity>),
+     Config(Config),
+@@ -865,12 +871,28 @@ impl App {
+             && let Ok(archive) = std::path::absolute(path)
+             && !crate::archive_browse::is_inside_archive(&archive)
+             && crate::archive_browse::can_browse(&mime_icon::mime_for_path(&archive, None, false))
+-            && let Some(mounter) = MOUNTERS.values().next()
++            && !MOUNTERS.is_empty()
+         {
++            return self.mount_archive(archive, entity_opt, None);
++        }
++        self.open_file_in_app(paths)
++    }
++
++    /// Mounts an archive for browsing, then shows it in the tab: back at `return_to` when going
++    /// back into an archive that was unmounted since, else at its root.
++    fn mount_archive(
++        &self,
++        archive: PathBuf,
++        entity_opt: Option<Entity>,
++        return_to: Option<tab::ArchiveReturn>,
++    ) -> Task<Message> {
++        #[cfg(feature = "gvfs")]
++        if let Some(mounter) = MOUNTERS.values().next() {
+             let uri = crate::archive_browse::mount_uri(&archive);
+             return mounter.network_drive(uri.clone()).then(move |mounted| {
+                 let uri = uri.clone();
+                 let archive = archive.clone();
++                let return_to = return_to.clone();
+                 Task::future(async move {
+                     // Not mounted here can still mean mounted already, by this or another process
+                     let root = tokio::task::spawn_blocking({
+@@ -890,11 +912,18 @@ impl App {
+                             Err("archive could not be mounted as a folder".to_string())
+                         }
+                     };
+-                    cosmic::action::app(Message::ArchiveMounted(entity_opt, archive, result))
++                    cosmic::action::app(Message::ArchiveMounted(
++                        entity_opt, archive, return_to, result,
++                    ))
+                 })
+             });
+         }
+-        self.open_file_in_app(paths)
++        Task::done(cosmic::action::app(Message::ArchiveMounted(
++            entity_opt,
++            archive,
++            return_to,
++            Err("archives cannot be mounted without GVFS".to_string()),
++        )))
+     }
+ 
+     /// Unmounts the archives this process mounted that no tab shows any more.
+@@ -1000,7 +1029,10 @@ impl App {
+             for path in paths {
+                 match open::that_detached(&path) {
+                     Ok(()) => {
+-                        if self.config.show_recents {
++                        // A file in a browsed archive is gone once the archive is unmounted
++                        if self.config.show_recents
++                            && !crate::archive_browse::is_inside_archive(&path)
++                        {
+                             let _ = recently_used_xbel::update_recently_used(
+                                 &path,
+                                 Self::APP_ID.to_string(),
+@@ -1091,7 +1123,10 @@ impl App {
+                 match spawn_detached(&mut command) {
+                     Ok(()) => {
+                         if self.config.show_recents {
+-                            for path in paths {
++                            // A file in a browsed archive is gone once it is unmounted
++                            for path in paths.iter().filter(|path| {
++                                !crate::archive_browse::is_inside_archive((*path).as_ref())
++                            }) {
+                                 let _ = recently_used_xbel::update_recently_used(
+                                     &path.into(),
+                                     Self::APP_ID.to_string(),
+@@ -3526,6 +3561,14 @@ impl Application for App {
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+ 
+                 for path in self.selected_paths(entity_opt) {
++                    // A folder in a browsed archive is gone once the archive is unmounted
++                    if crate::archive_browse::is_inside_archive(&path) {
++                        log::info!(
++                            "not adding {} to the sidebar: inside an archive",
++                            path.display()
++                        );
++                        continue;
++                    }
+                     let is_network = self.tab_model.data::<Tab>(entity).and_then(|tab| {
+                         let in_current_tab = tab
+                             .location
+@@ -3573,22 +3616,44 @@ impl Application for App {
+                 config_set!(app_theme, app_theme);
+                 return self.update_config();
+             }
+-            Message::ArchiveMounted(entity_opt, archive, result) => match result {
++            Message::ArchiveMounted(entity_opt, archive, return_to, result) => match result {
+                 Ok((root, mounted_here)) => {
+                     if mounted_here {
+                         self.archive_mounts.insert(root.clone());
+                     }
+                     let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                     if self.tab_model.data::<Tab>(entity).is_some() {
+-                        return self.update(Message::TabMessage(
+-                            Some(entity),
+-                            tab::Message::Location(Location::Path(root)),
+-                        ));
++                        let message = match return_to {
++                            // Mounted again: to the same folder in it
++                            Some(archive_return) => {
++                                let inner = archive_return
++                                    .location
++                                    .path_opt()
++                                    .and_then(|path| crate::archive_browse::parse(path))
++                                    .map(|archive_path| archive_path.inner)
++                                    .unwrap_or_default();
++                                let path = if inner.as_os_str().is_empty() {
++                                    root
++                                } else {
++                                    root.join(inner)
++                                };
++                                let location = archive_return.location.with_path(path);
++                                tab::Message::ArchiveRemounted(archive_return, Ok(location))
++                            }
++                            None => tab::Message::Location(Location::Path(root)),
++                        };
++                        return self.update(Message::TabMessage(Some(entity), message));
+                     }
+                     self.unmount_unused_archives();
+                 }
+                 Err(err) => {
+                     log::warn!("failed to browse archive {}: {err}", archive.display());
++                    if let Some(archive_return) = return_to {
++                        return self.update(Message::TabMessage(
++                            entity_opt,
++                            tab::Message::ArchiveRemounted(archive_return, Err(archive)),
++                        ));
++                    }
+                     return self.open_file_in_app(&[archive]);
+                 }
+             },
+@@ -3940,7 +4005,9 @@ impl Application for App {
+                                 {
+                                     match spawn_detached(&mut command) {
+                                         Ok(()) => {
+-                                            if self.config.show_recents {
++                                            if self.config.show_recents
++                                                && !crate::archive_browse::is_inside_archive(&path)
++                                            {
+                                                 let _ = recently_used_xbel::update_recently_used(
+                                                     &path,
+                                                     Self::APP_ID.to_string(),
+@@ -5330,6 +5397,10 @@ impl Application for App {
+                             self.set_show_context(true);
+                         }
+                         tab::Command::AddToSidebar(path) => {
++                            // A folder in a browsed archive is gone once it is unmounted
++                            if crate::archive_browse::is_inside_archive(&path) {
++                                continue;
++                            }
+                             let mut favorites = self.config.favorites.clone();
+                             let favorite = Favorite::from_path(path);
+                             let favorite_path = favorite.path_opt();
+@@ -5425,6 +5496,13 @@ impl Application for App {
+                         tab::Command::OpenFile(paths) => {
+                             commands.push(self.open_file(&paths, Some(entity)));
+                         }
++                        tab::Command::MountArchive(archive, archive_return) => {
++                            commands.push(self.mount_archive(
++                                archive,
++                                Some(entity),
++                                Some(archive_return),
++                            ));
++                        }
+                         tab::Command::OpenInNewTab(path) => {
+                             commands.push(self.open_tab(Location::Path(path), false, None));
+                         }
+diff --git a/src/archive_browse.rs b/src/archive_browse.rs
+index 896c42f..e3cccab 100644
+--- a/src/archive_browse.rs
++++ b/src/archive_browse.rs
+@@ -89,6 +89,77 @@ pub fn is_inside_archive(path: &Path) -> bool {
+     parse(path).is_some()
+ }
+ 
++/// The name to show for `path` when it is the root of a mounted archive: the archive file's name.
++pub fn root_name(path: &Path) -> Option<String> {
++    let archive_path =
++        parse(path).filter(|archive_path| archive_path.inner.as_os_str().is_empty())?;
++    Some(
++        archive_path
++            .archive
++            .file_name()?
++            .to_string_lossy()
++            .into_owned(),
++    )
++}
++
++/// The folders to show in the path bar for `path`, deepest first, like [`Path::ancestors`].
++///
++/// Inside a mounted archive, these are the folders in it up to its root, which stands for the
++/// archive file, then the folders that hold the archive file, not the GVFS folders.
++pub fn ancestors(path: &Path) -> Vec<PathBuf> {
++    let Some(archive_path) = parse(path) else {
++        return path.ancestors().map(Path::to_path_buf).collect();
++    };
++    let mut ancestors: Vec<PathBuf> = path
++        .ancestors()
++        .take_while(|ancestor| ancestor.starts_with(&archive_path.root))
++        .map(Path::to_path_buf)
++        .collect();
++    if let Some(parent) = archive_path.archive.parent() {
++        ancestors.extend(parent.ancestors().map(Path::to_path_buf));
++    }
++    ancestors
++}
++
++/// The folder above `path`: for the root of a mounted archive, the archive file itself, so
++/// that going up lands in the folder that holds it, with the archive selected.
++pub fn parent(path: &Path) -> Option<PathBuf> {
++    match parse(path) {
++        Some(archive_path) if archive_path.inner.as_os_str().is_empty() => {
++            Some(archive_path.archive)
++        }
++        _ => path.parent().map(Path::to_path_buf),
++    }
++}
++
++/// How a path inside a mounted archive reads to people: the archive file's path, followed by
++/// the folders inside it.
++pub fn display_path(path: &Path) -> Option<PathBuf> {
++    let archive_path = parse(path)?;
++    Some(if archive_path.inner.as_os_str().is_empty() {
++        archive_path.archive
++    } else {
++        archive_path.archive.join(archive_path.inner)
++    })
++}
++
++/// The real path of `typed`, a path written as [`display_path`] shows it, inside the archive that
++/// `current` is in. `None` when `typed` is not inside that archive. Keeps a trailing `/`,
++/// which asks for completions inside a folder.
++pub fn real_path(typed: &Path, current: &Path) -> Option<PathBuf> {
++    let archive_path = parse(current)?;
++    let inner = typed.strip_prefix(&archive_path.archive).ok()?;
++    let mut real = if inner.as_os_str().is_empty() {
++        archive_path.root
++    } else {
++        archive_path.root.join(inner)
++    };
++    if typed.as_os_str().as_bytes().ends_with(b"/") {
++        real.as_mut_os_string().push("/");
++    }
++    Some(real)
++}
++
+ /// Keeps mounted archives unchanged. Turns a move out of an archive into a copy, so the
+ /// archive keeps its files, and refuses with `None` an operation that writes into one.
+ ///
+@@ -407,6 +478,96 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn path_bar_shows_the_archive_file() {
++        let archive = Path::new("/home/user/Downloads/Mein Paket.zip");
++        let root = fuse_dir(&mount_uri(archive));
++        assert_eq!(root_name(&root).as_deref(), Some("Mein Paket.zip"));
++        assert_eq!(root_name(&root.join("Ordner mit ä")), None);
++        assert_eq!(root_name(Path::new("/home/user/Downloads")), None);
++        assert_eq!(
++            ancestors(&root.join("Ordner mit ä/sub")),
++            vec![
++                root.join("Ordner mit ä/sub"),
++                root.join("Ordner mit ä"),
++                root.clone(),
++                PathBuf::from("/home/user/Downloads"),
++                PathBuf::from("/home/user"),
++                PathBuf::from("/home"),
++                PathBuf::from("/"),
++            ]
++        );
++        assert_eq!(
++            ancestors(&root),
++            vec![
++                root.clone(),
++                PathBuf::from("/home/user/Downloads"),
++                PathBuf::from("/home/user"),
++                PathBuf::from("/home"),
++                PathBuf::from("/"),
++            ]
++        );
++        assert_eq!(
++            ancestors(Path::new("/home/user")),
++            vec![
++                PathBuf::from("/home/user"),
++                PathBuf::from("/home"),
++                PathBuf::from("/")
++            ]
++        );
++    }
++
++    #[test]
++    fn titles_name_the_archive() {
++        use crate::location::Location;
++        let root = fuse_dir(&mount_uri(Path::new("/tmp/data/Mein Paket.zip")));
++        assert_eq!(Location::Path(root.clone()).title(), "Mein Paket.zip");
++        assert_eq!(
++            Location::Path(root.join("Ordner mit ä")).title(),
++            "Ordner mit ä"
++        );
++    }
++
++    #[test]
++    fn up_from_the_root_leaves_the_archive() {
++        let archive = Path::new("/tmp/data/t.zip");
++        let root = fuse_dir(&mount_uri(archive));
++        assert_eq!(parent(&root), Some(archive.to_owned()));
++        assert_eq!(parent(&root.join("sub")), Some(root.clone()));
++        assert_eq!(parent(&root.join("sub/dir")), Some(root.join("sub")));
++        assert_eq!(parent(Path::new("/tmp/data")), Some(PathBuf::from("/tmp")));
++        assert_eq!(parent(Path::new("/")), None);
++    }
++
++    #[test]
++    fn edit_field_shows_the_archive_path() {
++        let archive = Path::new("/tmp/data/t.zip");
++        let root = fuse_dir(&mount_uri(archive));
++        assert_eq!(display_path(&root), Some(archive.to_owned()));
++        assert_eq!(
++            display_path(&root.join("sub/dir")),
++            Some(PathBuf::from("/tmp/data/t.zip/sub/dir"))
++        );
++        assert_eq!(display_path(Path::new("/tmp/data")), None);
++        let current = root.join("sub");
++        assert_eq!(real_path(archive, &current), Some(root.clone()));
++        assert_eq!(
++            real_path(Path::new("/tmp/data/t.zip/other"), &current),
++            Some(root.join("other"))
++        );
++        assert_eq!(
++            real_path(Path::new("/tmp/data/t.zip/"), &current)
++                .unwrap()
++                .as_os_str()
++                .as_bytes()
++                .last(),
++            Some(&b'/')
++        );
++        assert_eq!(real_path(Path::new("/tmp/data"), &current), None);
++        assert_eq!(real_path(Path::new("/tmp/data/t.zipx"), &current), None);
++        assert_eq!(real_path(archive, Path::new("/tmp/data")), None);
++    }
++
+     #[test]
+     fn other_paths_are_not_archives() {
+         for path in [
+diff --git a/src/item/mod.rs b/src/item/mod.rs
+index 826d72a..48a61cd 100644
+--- a/src/item/mod.rs
++++ b/src/item/mod.rs
+@@ -130,6 +130,10 @@ pub fn folder_icon_symbolic(path: &PathBuf, icon_size: u16) -> widget::icon::Han
+ 
+ pub fn folder_name<P: AsRef<Path>>(path: P) -> (String, bool) {
+     let path = path.as_ref();
++    // A browsed archive's root is named after the archive file, not its GVFS folder
++    if let Some(name) = crate::archive_browse::root_name(path) {
++        return (name, false);
++    }
+     let mut found_home = false;
+     let name = match path.file_name() {
+         Some(name) => {
+diff --git a/src/location.rs b/src/location.rs
+index 259059f..cc09d1e 100644
+--- a/src/location.rs
++++ b/src/location.rs
+@@ -66,6 +66,14 @@ impl EditLocation {
+ 
+ impl From<Location> for EditLocation {
+     fn from(location: Location) -> Self {
++        // Inside a browsed archive, show the archive file's path, not its GVFS folder
++        let location = match location
++            .path_opt()
++            .and_then(|path| crate::archive_browse::display_path(path))
++        {
++            Some(path) => location.with_path(path),
++            None => location,
++        };
+         Self {
+             location,
+             completions: None,
+@@ -128,12 +136,13 @@ impl Location {
+ 
+     pub fn ancestors(&self) -> Vec<(Self, String)> {
+         self.path_opt().map_or_else(Default::default, |path| {
+-            path.ancestors()
++            crate::archive_browse::ancestors(path)
++                .into_iter()
+                 .scan(false, |found_home, ancestor| {
+                     (!*found_home).then(|| {
+-                        let (name, is_home) = folder_name(ancestor);
++                        let (name, is_home) = folder_name(&ancestor);
+                         *found_home = is_home;
+-                        (self.with_path(ancestor.to_path_buf()), name)
++                        (self.with_path(ancestor), name)
+                     })
+                 })
+                 .collect()
+diff --git a/src/menu.rs b/src/menu.rs
+index 6696046..5e7fb8d 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -10,6 +10,7 @@ use cosmic::{Element, theme};
+ use i18n_embed::LanguageLoader;
+ use mime_guess::Mime;
+ use std::collections::HashMap;
++use std::path::Path;
+ use std::sync::LazyLock;
+ 
+ use crate::app::{Action, Message};
+@@ -294,7 +295,8 @@ pub fn context_menu(
+                     children.push(menu::Item::Divider);
+                     children.push(menu_item(fl!("delete-permanently"), Action::Delete));
+                 } else {
+-                    if matches!(tab.mode, tab::Mode::App) {
++                    // A folder in a browsed archive is gone once it is unmounted
++                    if matches!(tab.mode, tab::Mode::App) && !read_only {
+                         children.push(menu::Item::Divider);
+                         children.push(menu_item(fl!("add-to-sidebar"), Action::AddToSidebar));
+                     }
+@@ -700,7 +702,7 @@ pub fn menu_bar<'a>(
+                         menu_button_optional(
+                             fl!("add-to-sidebar"),
+                             Action::AddToSidebar,
+-                            selected > 0,
++                            selected > 0 && writable,
+                         ),
+                         menu::Item::Divider,
+                         menu_button_optional(
+@@ -847,11 +849,24 @@ pub fn menu_bar<'a>(
+         )
+ }
+ 
+-pub fn location_context_menu(ancestor_index: usize) -> Vec<menu::Tree<tab::Message>> {
++pub fn location_context_menu(
++    ancestor_index: usize,
++    ancestor: &Path,
++) -> Vec<menu::Tree<tab::Message>> {
+     //TODO: only add some of these when in App mode
++    // A folder in a browsed archive is gone once the archive is unmounted: no sidebar entry
++    let add_to_sidebar = if crate::archive_browse::is_inside_archive(ancestor) {
++        None
++    } else {
++        Some(menu::Item::Button(
++            fl!("add-to-sidebar"),
++            None,
++            LocationMenuAction::AddToSidebar(ancestor_index),
++        ))
++    };
+     menu::items(
+         &HashMap::new(),
+-        vec![
++        [
+             menu::Item::Button(
+                 fl!("open-in-new-tab"),
+                 None,
+@@ -868,12 +883,14 @@ pub fn location_context_menu(ancestor_index: usize) -> Vec<menu::Tree<tab::Messa
+                 None,
+                 LocationMenuAction::Preview(ancestor_index),
+             ),
+-            menu::Item::Divider,
+-            menu::Item::Button(
+-                fl!("add-to-sidebar"),
+-                None,
+-                LocationMenuAction::AddToSidebar(ancestor_index),
+-            ),
+-        ],
++        ]
++        .into_iter()
++        .chain(
++            add_to_sidebar
++                .map(|item| [menu::Item::Divider, item])
++                .into_iter()
++                .flatten(),
++        )
++        .collect(),
+     )
+ }
+diff --git a/src/tab.rs b/src/tab.rs
+index 1fc1fd6..1ab4838 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -352,6 +352,8 @@ pub enum Command {
+     CopyTo(Vec<PathBuf>),
+     MoveTo(Vec<PathBuf>),
+     OpenFile(Vec<PathBuf>),
++    /// Mount an archive again, then go back into it
++    MountArchive(PathBuf, ArchiveReturn),
+     OpenInNewTab(PathBuf),
+     OpenInNewWindow(PathBuf),
+     OpenTrash,
+@@ -365,9 +367,23 @@ pub enum Command {
+     WindowToggleMaximize,
+ }
+ 
++/// Where a tab goes once an archive that was unmounted since is mounted again.
++#[derive(Clone, Debug)]
++pub struct ArchiveReturn {
++    /// The location in the archive, as the tab knew it
++    pub location: Location,
++    /// Its place in the tab's history, when going Back or Forward
++    pub history_i_opt: Option<usize>,
++    /// Where the tab was: it stays there if it moved on while the archive was mounted
++    pub from: Location,
++}
++
+ #[derive(Clone, Debug)]
+ pub enum Message {
+     AddNetworkDrive,
++    /// An archive was mounted again to go back into it: the location in the new mount, or the
++    /// archive file when it could not be mounted.
++    ArchiveRemounted(ArchiveReturn, Result<Location, PathBuf>),
+     AutoScroll(Option<f32>),
+     /// The folder takes a moment to read
+     StillLoading,
+@@ -1317,6 +1333,35 @@ impl Tab {
+             Message::AddNetworkDrive => {
+                 commands.push(Command::AddNetworkDrive);
+             }
++            Message::ArchiveRemounted(archive_return, result) => {
++                let ArchiveReturn {
++                    location: wanted,
++                    history_i_opt: remount_history_i_opt,
++                    from,
++                } = archive_return;
++                // Moved on while the archive was mounted: stay
++                let moved_on = self.location != from
++                    || remount_history_i_opt
++                        .is_some_and(|history_i| self.history.get(history_i) != Some(&wanted));
++                if moved_on {
++                    log::info!("not going back to {wanted:?}: the tab moved on");
++                } else {
++                    cd = Some(match result {
++                        Ok(location) => {
++                            // Back and Forward go to the new mount from now on
++                            if let Some(history_i) = remount_history_i_opt
++                                && let Some(entry) = self.history.get_mut(history_i)
++                            {
++                                *entry = location.clone();
++                            }
++                            location
++                        }
++                        // Like a missing folder: to the folder holding the archive, selecting it
++                        Err(archive) => Location::Path(archive),
++                    });
++                    history_i_opt = remount_history_i_opt;
++                }
++            }
+             Message::AutoScroll(auto_scroll) => {
+                 commands.push(Command::AutoScroll(auto_scroll));
+             }
+@@ -1555,10 +1600,11 @@ impl Tab {
+             }
+             Message::LocationMenuAction(action) => {
+                 let path_for_index = |ancestor_index| {
+-                    self.location
+-                        .path_opt()
+-                        .and_then(|path| path.ancestors().nth(ancestor_index))
+-                        .map(Path::to_path_buf)
++                    self.location.path_opt().and_then(|path| {
++                        crate::archive_browse::ancestors(path)
++                            .into_iter()
++                            .nth(ancestor_index)
++                    })
+                 };
+                 match action {
+                     LocationMenuAction::OpenInNewTab(ancestor_index) => {
+@@ -1639,6 +1685,12 @@ impl Tab {
+             }
+             Message::EditLocationSubmit => {
+                 if let Some(mut edit_location) = self.edit_location.take() {
++                    // A folder in the browsed archive, written as the archive file's path
++                    if let Some(real) = edit_location.location.path_opt().and_then(|typed| {
++                        crate::archive_browse::real_path(typed, self.location.path_opt()?)
++                    }) {
++                        edit_location.location = edit_location.location.with_path(real);
++                    }
+                     let typed_opt = match &edit_location.location {
+                         Location::Path(path) => path.to_str().map(str::to_string),
+                         Location::Network(uri, ..) => Some(uri.clone()),
+@@ -2097,10 +2149,11 @@ impl Tab {
+             Message::LocationUp => {
+                 // Sets location to the path's parent
+                 // Does nothing if path is root or location is Trash
++                // From a browsed archive's root, to the folder holding the archive file
+                 if let Location::Path(ref path) = self.location
+-                    && let Some(parent) = path.parent()
++                    && let Some(parent) = crate::archive_browse::parent(path)
+                 {
+-                    cd = Some(Location::Path(parent.to_owned()));
++                    cd = Some(Location::Path(parent));
+                 }
+             }
+             Message::Open(path_opt) => {
+@@ -2702,6 +2755,14 @@ impl Tab {
+         // Change directory if requested
+         if let Some(mut location) = cd {
+             location = location.normalize();
++            // A folder in the browsed archive, written as the archive file's path (a completion)
++            if let Some(real) = location
++                .path_opt()
++                .filter(|path| !path.exists())
++                .and_then(|path| crate::archive_browse::real_path(path, self.location.path_opt()?))
++            {
++                location = location.with_path(real);
++            }
+             if matches!(self.mode, Mode::Desktop) {
+                 match location {
+                     Location::Path(path) => {
+@@ -2712,6 +2773,20 @@ impl Tab {
+                     }
+                     _ => {}
+                 }
++            } else if let Some(archive_path) = location
++                .path_opt()
++                .and_then(|path| crate::archive_browse::parse(path))
++                .filter(|archive_path| !archive_path.root.is_dir())
++            {
++                // An archive that was unmounted since: mount it again, then come back here
++                commands.push(Command::MountArchive(
++                    archive_path.archive,
++                    ArchiveReturn {
++                        location,
++                        history_i_opt,
++                        from: self.location.clone(),
++                    },
++                ));
+             } else {
+                 // Select parent if location is not directory
+                 let mut selected_paths = None;
+@@ -3146,8 +3221,12 @@ impl Tab {
+             | Location::Search(SearchLocation::Path(path), ..) => {
+                 let excess_str = "...";
+                 let excess_width = text_width_body(excess_str);
+-                for (index, ancestor) in path.ancestors().enumerate() {
+-                    let (name, found_home) = folder_name(ancestor);
++                // Inside a browsed archive: the archive file and the folders holding it
++                for (index, ancestor) in crate::archive_browse::ancestors(path)
++                    .into_iter()
++                    .enumerate()
++                {
++                    let (name, found_home) = folder_name(&ancestor);
+                     let (name_width, name_text) = if children.is_empty() {
+                         (
+                             text_width_heading(&name),
+@@ -3189,6 +3268,7 @@ impl Tab {
+                     }
+ 
+                     let location = self.location.with_path(ancestor.to_path_buf());
++                    let location_menu = menu::location_context_menu(index, &ancestor);
+                     let mouse_area = crate::mouse_area::MouseArea::new(
+                         widget::button::custom(row)
+                             .padding(space_xxxs)
+@@ -3197,7 +3277,7 @@ impl Tab {
+                             } else {
+                                 theme::Button::Link
+                             })
+-                            .on_press(if ancestor == path {
++                            .on_press(if ancestor == *path {
+                                 Message::EditLocation(Some(self.location.clone().into()))
+                             } else {
+                                 Message::Location(location.clone())
+@@ -3212,11 +3292,10 @@ impl Tab {
+                     };
+ 
+                     // Each breadcrumb carries the menu for its own ancestor index
+-                    let mut context_menu =
+-                        widget::context_menu(mouse_area, Some(menu::location_context_menu(index)))
+-                            .on_open(Message::LocationContextMenuIndex(Some(index)))
+-                            .on_close(Message::LocationContextMenuIndex(None))
+-                            .on_surface_action(Message::Surface);
++                    let mut context_menu = widget::context_menu(mouse_area, Some(location_menu))
++                        .on_open(Message::LocationContextMenuIndex(Some(index)))
++                        .on_close(Message::LocationContextMenuIndex(None))
++                        .on_surface_action(Message::Surface);
+                     if let Some(window_id) = self.window_id {
+                         context_menu = context_menu.window_id(window_id);
+                     }
+@@ -5083,10 +5162,16 @@ impl Tab {
+             .and_then(|x| x.location.path_opt())
+             .cloned()
+         {
++            // In a browsed archive, the path as typed starts with the archive file's path
++            let real_opt = self
++                .location
++                .path_opt()
++                .and_then(|current| crate::archive_browse::real_path(&path, current));
+             subscriptions.push(Subscription::run_with(
+-                ("tab_complete", path.clone()),
+-                |(_, path)| {
++                ("tab_complete", path.clone(), real_opt),
++                |(_, path, real_opt)| {
+                     let path = path.clone();
++                    let real_opt = real_opt.clone();
+                     stream::channel(
+                         1,
+                         |mut output: futures::channel::mpsc::Sender<_>| async move {
+@@ -5094,8 +5179,20 @@ impl Tab {
+                                 let path = path.clone();
+                                 tokio::task::spawn_blocking(move || {
+                                     let start = Instant::now();
+-                                    match tab_complete(&path) {
+-                                        Ok(completions) => {
++                                    match tab_complete(real_opt.as_deref().unwrap_or(&path)) {
++                                        Ok(mut completions) => {
++                                            // Shown as typed: from the archive file's path
++                                            if real_opt.is_some() {
++                                                for (_, completion) in &mut completions {
++                                                    if let Some(display) =
++                                                        crate::archive_browse::display_path(
++                                                            completion,
++                                                        )
++                                                    {
++                                                        *completion = display;
++                                                    }
++                                                }
++                                            }
+                                             log::info!(
+                                                 "tab completed {} in {:?}",
+                                                 path.display(),

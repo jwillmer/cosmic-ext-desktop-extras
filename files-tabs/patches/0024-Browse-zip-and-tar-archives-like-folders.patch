@@ -1,0 +1,544 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 15 Dec 2026 02:23:35 +0100
+Subject: [PATCH 24/29] Browse zip and tar archives like folders
+
+Double-clicking a single zip or tar archive now mounts it read-only with
+the GVFS archive backend and opens it in the same tab, like a folder. Back
+returns to the folder that holds it. If it cannot be mounted, it opens as
+before: in the default app, else in the extract dialog.
+
+Files unmounts the archives it mounted once no tab shows them and no file
+operation is running, and when it exits. Archive mounts are not listed in
+the sidebar.
+
+diff --git a/src/app.rs b/src/app.rs
+index 47f5ca7..6657fe3 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -348,6 +348,9 @@ impl MenuAction for NavMenuAction {
+ pub enum Message {
+     AddToSidebar(Option<Entity>),
+     AppTheme(AppTheme),
++    /// An archive opened from a tab was mounted (FUSE directory, and whether this process
++    /// mounted it), or could not be mounted.
++    ArchiveMounted(Option<Entity>, PathBuf, Result<(PathBuf, bool), String>),
+     CloseToast(widget::ToastId),
+     Compress(Option<Entity>),
+     Config(Config),
+@@ -779,6 +782,8 @@ pub struct App {
+     state: State,
+     mode: Mode,
+     app_themes: Vec<String>,
++    /// FUSE directories of archives this process mounted for browsing
++    archive_mounts: FxHashSet<PathBuf>,
+     compio_tx: mpsc::Sender<Pin<Box<dyn Future<Output = ()> + Send>>>,
+     context_page: ContextPage,
+     dialog_pages: DialogPages,
+@@ -845,7 +850,74 @@ impl App {
+         }
+     }
+ 
+-    fn open_file(&mut self, paths: &[impl AsRef<Path>]) -> Task<Message> {
++    fn open_file(
++        &mut self,
++        paths: &[impl AsRef<Path>],
++        entity_opt: Option<Entity>,
++    ) -> Task<Message> {
++        // A single zip or tar archive opens like a folder, mounted read-only by GVFS.
++        // Not on the desktop, which opens folders in a new window.
++        #[cfg(feature = "gvfs")]
++        if let [path] = paths
++            && !entity_opt
++                .and_then(|entity| self.tab_model.data::<Tab>(entity))
++                .is_some_and(|tab| matches!(tab.mode, tab::Mode::Desktop))
++            && let Ok(archive) = std::path::absolute(path)
++            && !crate::archive_browse::is_inside_archive(&archive)
++            && crate::archive_browse::can_browse(&mime_icon::mime_for_path(&archive, None, false))
++            && let Some(mounter) = MOUNTERS.values().next()
++        {
++            let uri = crate::archive_browse::mount_uri(&archive);
++            return mounter.network_drive(uri.clone()).then(move |mounted| {
++                let uri = uri.clone();
++                let archive = archive.clone();
++                Task::future(async move {
++                    // Not mounted here can still mean mounted already, by this or another process
++                    let root = tokio::task::spawn_blocking({
++                        let uri = uri.clone();
++                        move || crate::archive_browse::fuse_root(&uri).filter(|root| root.is_dir())
++                    })
++                    .await
++                    .ok()
++                    .flatten();
++                    let result = match root {
++                        Some(root) => Ok((root, mounted)),
++                        None => {
++                            if mounted {
++                                // Mounted, but without a usable FUSE folder (name too long)
++                                crate::archive_browse::unmount(&uri);
++                            }
++                            Err("archive could not be mounted as a folder".to_string())
++                        }
++                    };
++                    cosmic::action::app(Message::ArchiveMounted(entity_opt, archive, result))
++                })
++            });
++        }
++        self.open_file_in_app(paths)
++    }
++
++    /// Unmounts the archives this process mounted that no tab shows any more.
++    fn unmount_unused_archives(&mut self) {
++        // An operation may still read from an archive: check again once it finishes
++        if self.archive_mounts.is_empty() || !self.pending_operations.is_empty() {
++            return;
++        }
++        let in_use: FxHashSet<PathBuf> = (self.tab_model.iter())
++            .filter_map(|entity| self.tab_model.data::<Tab>(entity))
++            .filter_map(|tab| crate::archive_browse::parse(tab.location.path_opt()?))
++            .map(|archive_path| archive_path.root)
++            .collect();
++        self.archive_mounts.retain(|root| {
++            let keep = in_use.contains(root);
++            if !keep {
++                crate::archive_browse::unmount(root.clone());
++            }
++            keep
++        });
++    }
++
++    fn open_file_in_app(&mut self, paths: &[impl AsRef<Path>]) -> Task<Message> {
+         let mut tasks = Vec::new();
+ 
+         // Associate all paths to its MIME type
+@@ -1631,6 +1703,7 @@ impl App {
+             }
+         }
+         self.start_next_operation();
++        self.unmount_unused_archives();
+         // Close progress notification if all relevant operations are finished
+         if !self
+             .pending_operations
+@@ -1686,6 +1759,7 @@ impl App {
+             }
+         }
+         self.start_next_operation();
++        self.unmount_unused_archives();
+         if !failed.is_empty() {
+             tasks.push(self.dialog_pages.push_failed(failed));
+             tasks.push(widget::text_input::focus(self.dialog_text_input.clone()));
+@@ -2159,6 +2233,12 @@ impl App {
+         // Sort by name lexically
+         nav_items.sort_by(|a, b| LANGUAGE_SORTER.compare(&a.1.name(), &b.1.name()));
+         // Add items to nav model
++        // Archives opened for browsing are mounts too, but not places to list
++        nav_items.retain(|(_, item)| {
++            !item
++                .path()
++                .is_some_and(|path| crate::archive_browse::is_inside_archive(&path))
++        });
+         for (i, (key, item)) in nav_items.into_iter().enumerate() {
+             nav_model = nav_model.insert(|mut b| {
+                 b = b.text(item.name()).data(MounterData(key, item.clone()));
+@@ -2983,6 +3063,7 @@ impl Application for App {
+             state: flags.state,
+             mode: flags.mode,
+             app_themes,
++            archive_mounts: FxHashSet::default(),
+             compio_tx,
+             context_page: ContextPage::Preview(None, PreviewKind::Selected),
+             dialog_pages: DialogPages::new(),
+@@ -3468,6 +3549,25 @@ impl Application for App {
+                 config_set!(app_theme, app_theme);
+                 return self.update_config();
+             }
++            Message::ArchiveMounted(entity_opt, archive, result) => match result {
++                Ok((root, mounted_here)) => {
++                    if mounted_here {
++                        self.archive_mounts.insert(root.clone());
++                    }
++                    let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
++                    if self.tab_model.data::<Tab>(entity).is_some() {
++                        return self.update(Message::TabMessage(
++                            Some(entity),
++                            tab::Message::Location(Location::Path(root)),
++                        ));
++                    }
++                    self.unmount_unused_archives();
++                }
++                Err(err) => {
++                    log::warn!("failed to browse archive {}: {err}", archive.display());
++                    return self.open_file_in_app(&[archive]);
++                }
++            },
+             Message::Compress(entity_opt) => {
+                 let paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 if let Some(current_path) = paths.first()
+@@ -4029,6 +4129,9 @@ impl Application for App {
+             Message::MaybeExit => {
+                 if self.core.main_window_id().is_none() && self.pending_operations.is_empty() {
+                     // Exit if window is closed and there are no pending operations
++                    for root in self.archive_mounts.drain() {
++                        crate::archive_browse::unmount(root);
++                    }
+                     process::exit(0);
+                 }
+             }
+@@ -4210,6 +4313,11 @@ impl Application for App {
+                 );
+             }
+             Message::NetworkResult(mounter_key, uri, res) => {
++                // Archives opened for browsing report their own failure, and fall back
++                if uri.starts_with("archive://") {
++                    log::info!("mounted archive {uri:?}: {res:?}");
++                    return Task::none();
++                }
+                 if self
+                     .network_drive_connecting
+                     .as_ref()
+@@ -5125,6 +5233,7 @@ impl Application for App {
+ 
+                 // Remove item
+                 self.tab_model.remove(entity);
++                self.unmount_unused_archives();
+ 
+                 tasks.push(self.update_watcher());
+ 
+@@ -5201,6 +5310,7 @@ impl Application for App {
+                             self.tab_model.text_set(entity, tab_title);
+                             // clear the prefix selection buffer when changing location
+                             self.type_select_prefix.clear();
++                            self.unmount_unused_archives();
+                             commands.push(Task::batch([
+                                 self.update_title(),
+                                 self.update_watcher(),
+@@ -5261,7 +5371,9 @@ impl Application for App {
+                         }
+                         tab::Command::CopyTo(paths) => commands.push(self.copy_to(&paths)),
+                         tab::Command::MoveTo(paths) => commands.push(self.move_to(&paths)),
+-                        tab::Command::OpenFile(paths) => commands.push(self.open_file(&paths)),
++                        tab::Command::OpenFile(paths) => {
++                            commands.push(self.open_file(&paths, Some(entity)));
++                        }
+                         tab::Command::OpenInNewTab(path) => {
+                             commands.push(self.open_tab(Location::Path(path), false, None));
+                         }
+@@ -5731,7 +5843,7 @@ impl Application for App {
+                         .and_then(Location::path_opt)
+                         .cloned()
+                     {
+-                        return self.open_file(&[path]);
++                        return self.open_file(&[path], None);
+                     }
+                 }
+                 NavMenuAction::OpenWith(entity) => {
+diff --git a/src/archive_browse.rs b/src/archive_browse.rs
+new file mode 100644
+index 0000000..d92cb20
+--- /dev/null
++++ b/src/archive_browse.rs
+@@ -0,0 +1,275 @@
++//! Browsing zip and tar archives like folders, read-only, through the GVFS archive backend.
++//!
++//! A mounted archive is shown as a plain local path: the GVFS FUSE directory
++//! `$XDG_RUNTIME_DIR/gvfs/archive:host=<escaped file URI>`. Everything archive-specific is
++//! derived from that path by [`parse`].
++
++use mime_guess::Mime;
++use std::ffi::{OsStr, OsString};
++use std::io::Read;
++use std::os::unix::ffi::{OsStrExt, OsStringExt};
++use std::path::{Component, Path, PathBuf};
++use std::process::Stdio;
++
++/// Archive types the GVFS archive backend can mount. 7z, rar and disk images fail to mount
++/// ("does not support seeking"), and single compressed files are not archives.
++const BROWSABLE_TYPES: &[&str] = &[
++    "application/zip",
++    "application/x-tar",
++    "application/x-compressed-tar",
++    "application/x-bzip-compressed-tar",
++    "application/x-bzip1-compressed-tar",
++    "application/x-bzip2-compressed-tar",
++    "application/x-xz-compressed-tar",
++    "application/x-zstd-compressed-tar",
++];
++
++const FUSE_PREFIX: &str = "archive:host=";
++
++/// Whether an archive of this type can be browsed like a folder.
++pub fn can_browse(mime: &Mime) -> bool {
++    BROWSABLE_TYPES.contains(&mime.essence_str())
++}
++
++/// The `archive://` URI that mounts `archive`, which must be an absolute path.
++///
++/// GVFS keeps the archive's file URI escaped once more in the host part of the archive URI,
++/// and decodes the host once more when reading it, so the file URI is escaped twice here.
++pub fn mount_uri(archive: &Path) -> String {
++    let file_uri = format!("file://{}", escape(archive.as_os_str().as_bytes(), b"/"));
++    let host = escape(file_uri.as_bytes(), b"");
++    format!("archive://{}", escape(host.as_bytes(), b""))
++}
++
++/// A path inside a mounted archive.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub struct ArchivePath {
++    /// The real archive file.
++    pub archive: PathBuf,
++    /// The FUSE directory the archive is mounted at.
++    pub root: PathBuf,
++    /// The path inside the archive, relative, empty at its root.
++    pub inner: PathBuf,
++}
++
++/// Finds the mounted archive that `path` is in, if any. Pure: no file system or environment access.
++pub fn parse(path: &Path) -> Option<ArchivePath> {
++    let components: Vec<Component> = path.components().collect();
++    let index = components.iter().enumerate().position(|(i, component)| {
++        i > 0
++            && components[i - 1].as_os_str() == "gvfs"
++            && component
++                .as_os_str()
++                .as_bytes()
++                .starts_with(FUSE_PREFIX.as_bytes())
++    })?;
++    let name = components[index].as_os_str().to_str()?;
++    // The mount spec may carry more keys after the host, separated by commas
++    let escaped_host = name[FUSE_PREFIX.len()..].split(',').next()?;
++    // The FUSE name escapes the mount spec's host value, which is the escaped file URI
++    let host = String::from_utf8(unescape(escaped_host)?).ok()?;
++    let file_uri = String::from_utf8(unescape(&host)?).ok()?;
++    let escaped_path = file_uri.strip_prefix("file://")?;
++    if !escaped_path.starts_with('/') {
++        return None;
++    }
++    let archive = PathBuf::from(OsString::from_vec(unescape(escaped_path)?));
++    let root: PathBuf = components[..=index].iter().collect();
++    let inner: PathBuf = components[index + 1..].iter().collect();
++    Some(ArchivePath {
++        archive,
++        root,
++        inner,
++    })
++}
++
++/// Whether `path` is inside a mounted archive.
++pub fn is_inside_archive(path: &Path) -> bool {
++    parse(path).is_some()
++}
++
++/// The FUSE directory of a mounted archive URI, asked from GVFS. Blocks on a D-Bus call.
++#[cfg(feature = "gvfs")]
++pub fn fuse_root(uri: &str) -> Option<PathBuf> {
++    use gio::prelude::FileExt;
++    gio::File::for_uri(uri).path()
++}
++
++/// Unmounts an archive, given its FUSE directory or its `archive://` URI, in the background.
++///
++/// Starts `gio mount -u` as its own process before returning, so the unmount finishes even
++/// when Files exits right after, as it does when its window closes.
++pub fn unmount(target: impl AsRef<OsStr>) {
++    let target = target.as_ref().to_owned();
++    let child = std::process::Command::new("gio")
++        .args(["mount", "-u"])
++        .arg(&target)
++        .stdin(Stdio::null())
++        .stdout(Stdio::null())
++        .stderr(Stdio::piped())
++        .spawn();
++    let mut child = match child {
++        Ok(child) => child,
++        Err(err) => {
++            log::warn!("failed to unmount archive {}: {err}", target.display());
++            return;
++        }
++    };
++    // Only to log the result: the unmount runs on without this thread
++    let spawned = std::thread::Builder::new()
++        .name("archive-unmount".to_string())
++        .spawn(move || {
++            let mut stderr = String::new();
++            if let Some(mut pipe) = child.stderr.take() {
++                _ = pipe.read_to_string(&mut stderr);
++            }
++            match child.wait() {
++                Ok(status) if status.success() => {
++                    log::info!("unmounted archive {}", target.display());
++                }
++                Ok(_) => log::warn!(
++                    "failed to unmount archive {}: {}",
++                    target.display(),
++                    stderr.trim()
++                ),
++                Err(err) => log::warn!("failed to unmount archive {}: {err}", target.display()),
++            }
++        });
++    if let Err(err) = spawned {
++        log::warn!("failed to watch archive unmount: {err}");
++    }
++}
++
++/// Percent-encodes everything except unreserved characters and `keep`.
++fn escape(bytes: &[u8], keep: &[u8]) -> String {
++    let mut escaped = String::with_capacity(bytes.len());
++    for &byte in bytes {
++        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) || keep.contains(&byte) {
++            escaped.push(byte as char);
++        } else {
++            escaped.push_str(&format!("%{byte:02X}"));
++        }
++    }
++    escaped
++}
++
++/// Decodes percent escapes, `None` for a malformed escape.
++fn unescape(text: &str) -> Option<Vec<u8>> {
++    let bytes = text.as_bytes();
++    let mut decoded = Vec::with_capacity(bytes.len());
++    let mut i = 0;
++    while i < bytes.len() {
++        if bytes[i] == b'%' {
++            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
++            decoded.push(u8::from_str_radix(hex, 16).ok()?);
++            i += 3;
++        } else {
++            decoded.push(bytes[i]);
++            i += 1;
++        }
++    }
++    Some(decoded)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The FUSE directory GVFS makes for a mount URI: the host part of the URI, decoded once
++    /// and escaped again, which for URIs from `mount_uri` is the host part unchanged.
++    fn fuse_dir(uri: &str) -> PathBuf {
++        let host = uri.strip_prefix("archive://").unwrap();
++        PathBuf::from(format!("/run/user/1000/gvfs/{FUSE_PREFIX}{host}"))
++    }
++
++    #[test]
++    fn browsable_types() {
++        let browse = |mime: &str| can_browse(&mime.parse().unwrap());
++        assert!(browse("application/zip"));
++        assert!(browse("application/x-tar"));
++        assert!(browse("application/x-compressed-tar"));
++        assert!(browse("application/x-xz-compressed-tar"));
++        assert!(!browse("application/x-7z-compressed"));
++        assert!(!browse("application/vnd.rar"));
++        assert!(!browse("application/x-cd-image"));
++        assert!(!browse("application/gzip"));
++        assert!(!browse("application/x-xz"));
++    }
++
++    #[test]
++    fn mount_uri_matches_gvfs() {
++        // Observed with `gio mount` and gvfsd-fuse
++        assert_eq!(
++            mount_uri(Path::new("/tmp/da ta/plain.zip")),
++            "archive://file%253A%252F%252F%252Ftmp%252Fda%252520ta%252Fplain.zip"
++        );
++        assert_eq!(
++            mount_uri(Path::new("/tmp/h#h.zip")),
++            "archive://file%253A%252F%252F%252Ftmp%252Fh%252523h.zip"
++        );
++    }
++
++    #[test]
++    fn round_trip() {
++        for archive in [
++            "/tmp/data/t.zip",
++            "/home/user/my files/a b.tar.gz",
++            "/tmp/ä/Übersicht.zip",
++            "/tmp/100%/p%41.zip",
++            "/tmp/h#h?.tar",
++            "/tmp/s;=&+$'()@,~.zip",
++        ] {
++            let archive = Path::new(archive);
++            let root = fuse_dir(&mount_uri(archive));
++            assert_eq!(
++                parse(&root),
++                Some(ArchivePath {
++                    archive: archive.to_owned(),
++                    root: root.clone(),
++                    inner: PathBuf::new(),
++                }),
++                "{}",
++                archive.display()
++            );
++        }
++    }
++
++    #[test]
++    fn parses_gvfs_canonical_name() {
++        // GVFS leaves some reserved characters unescaped in the file URI
++        let root = Path::new(
++            "/run/user/1000/gvfs/archive:host=file%253A%252F%252F%252Ftmp%252Fda%252520ta%252Fs%25253B%253D%2526%252B%2524%2527%2528%2529%2540%252C~.zip",
++        );
++        assert_eq!(
++            parse(root).unwrap().archive,
++            Path::new("/tmp/da ta/s;=&+$'()@,~.zip")
++        );
++    }
++
++    #[test]
++    fn parses_inner_path() {
++        let archive = Path::new("/tmp/data/t.zip");
++        let root = fuse_dir(&mount_uri(archive));
++        let parsed = parse(&root.join("sub/dir/f.txt")).unwrap();
++        assert_eq!(parsed.archive, archive);
++        assert_eq!(parsed.root, root);
++        assert_eq!(parsed.inner, Path::new("sub/dir/f.txt"));
++        assert!(is_inside_archive(&root.join("sub")));
++    }
++
++    #[test]
++    fn other_paths_are_not_archives() {
++        for path in [
++            "/run/user/1000/gvfs/smb-share:server=nas,share=photos",
++            "/run/user/1000/gvfs/smb-share:server=nas,share=photos/archive:host=x",
++            "/home/user/archive:host=file%253A%252F%252F%252Ftmp%252Ft.zip",
++            "/home/user/t.zip",
++            "/run/user/1000/gvfs/archive:host=smb%253A%252F%252Fnas%252Ft.zip",
++            "/run/user/1000/gvfs/archive:host=%zz",
++            "/",
++        ] {
++            assert_eq!(parse(Path::new(path)), None, "{path}");
++            assert!(!is_inside_archive(Path::new(path)));
++        }
++    }
++}
+diff --git a/src/dialog.rs b/src/dialog.rs
+index 8b6a63d..d0bf086 100644
+--- a/src/dialog.rs
++++ b/src/dialog.rs
+@@ -909,6 +909,12 @@ impl App {
+         }
+         // Sort by name lexically
+         nav_items.sort_unstable_by(|a, b| LANGUAGE_SORTER.compare(&a.1.name(), &b.1.name()));
++        // Archives opened for browsing are mounts too, but not places to list
++        nav_items.retain(|(_, item)| {
++            !item
++                .path()
++                .is_some_and(|path| crate::archive_browse::is_inside_archive(&path))
++        });
+         // Add items to nav model
+         for (i, (key, item)) in nav_items.into_iter().enumerate() {
+             nav_model = nav_model.insert(|mut b| {
+diff --git a/src/lib.rs b/src/lib.rs
+index fcd06e9..bb58836 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -15,6 +15,7 @@ use crate::location::Location;
+ 
+ pub mod app;
+ mod archive;
++mod archive_browse;
+ pub mod channel;
+ pub mod clipboard;
+ pub mod config;

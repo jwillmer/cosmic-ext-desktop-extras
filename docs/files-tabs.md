@@ -195,9 +195,31 @@ any number of files and operations:
 
 ## Archives
 
-`App::open_file` sends archives to the extract dialog only when no default app is set for their type
+### Browsing zip and tar
+
+`src/archive_browse.rs` holds everything archive-specific. A zip or tar is mounted through the GVFS archive
+backend (`archive://` + the file URI escaped twice) and shown as a plain `Location::Path` of its FUSE folder
+(`$XDG_RUNTIME_DIR/gvfs/archive:host=...`). `parse(path)` turns such a path back into the archive file and
+the path inside; the path bar, title, Up, sidebar and recents use it. GVFS cannot mount 7z ("does not
+support seeking"), so 7z, RAR and ISO are not browsed.
+
+- Mounts this process made are tracked and unmounted when no tab shows them, not while an operation runs.
+  An archive stays mounted while the clipboard of this window holds files from it, and a copy whose
+  archive was unmounted since (for example pasted in another window) mounts it again, once. Back or Forward
+  into an unmounted archive mounts it again. A crash leaves the mount until logout.
+- `Location::is_read_only()` gates menus, shortcuts, drops and dialogs; `guard()` in `App::operation` is the
+  last check: a Move out of an archive becomes a Copy, any write into one is refused with a toast.
+- Opening a file inside copies it to `~/.cache/cosmic-files-tabs/archive-open/<archive>-<hash>/` off the UI
+  thread and opens the copy. Programs and desktop files are not started from there.
+- GVFS on damaged and password zips: garbage or a zip damaged in the middle fails to mount (toast with an
+  Archive Manager button); a password zip or a truncated one mounts, but reads fail with EIO, shown as "could
+  not be read from the archive".
+
+### Other archives
+
+`App::open_file` sends other archives to the extract dialog only when no default app is set for their type
 (`has_default_app`: the first app in the MIME cache is marked default and is not Files itself). COSMIC
-ships `cosmic-mimeapps.list` with Archive Manager as the default for zip, so a double click opens it there.
+ships `cosmic-mimeapps.list` with Archive Manager as the default, so a double click opens it there.
 
 `src/sevenzip.rs` runs `7z` or `7zz` from `PATH` for 7z, RAR and ISO files, for testing, and for
 creating 7z files. Zip and tar keep the built-in code.

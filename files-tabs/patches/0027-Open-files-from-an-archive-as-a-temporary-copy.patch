@@ -1,0 +1,542 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 15 Dec 2026 08:54:45 +0100
+Subject: [PATCH 27/29] Open files from an archive as a temporary copy
+
+Opening a file inside a browsed zip or tar archive, by double click, Enter,
+Open or Open With, now copies it out first and opens the copy. Apps can
+then write their lock and backup files next to it and save it, and it stays
+open when the archive is unmounted. Changes are not written back into the
+archive.
+
+Copies go to ~/.cache/cosmic-files-tabs/archive-open, one folder per copy
+named after the archive. Folders where nothing changed for a day are
+removed when Files starts. Copying runs in the background, so large files
+do not freeze the window.
+
+Programs, scripts, installers and launchers inside an archive are not run
+or opened on double click; Open With still opens them, as a copy that
+cannot run, in the app the user picks. Desktop entry actions of launchers
+inside an archive do nothing. Copies are not added to recent
+files.
+
+diff --git a/src/app.rs b/src/app.rs
+index d80067a..bf2f68c 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -410,6 +410,9 @@ pub enum Message {
+     Notification(Arc<std::sync::Mutex<notify_rust::NotificationHandle>>),
+     NotifyEvents(Vec<DebouncedEvent>),
+     NotifyWatcher(WatcherWrapper),
++    /// Files to open, with the files from browsed archives replaced by temporary copies, in the
++    /// app the user chose, if any, else in the default apps.
++    OpenArchiveCopies(Vec<PathBuf>, Option<Arc<MimeApp>>),
+     OpenTerminal(Option<Entity>),
+     OpenInNewTab(Option<Entity>),
+     OpenInNewWindow(Option<Entity>),
+@@ -947,6 +950,16 @@ impl App {
+     }
+ 
+     fn open_file_in_app(&mut self, paths: &[impl AsRef<Path>]) -> Task<Message> {
++        self.open_paths_in_app(paths, true)
++    }
++
++    /// Opens files in their default apps. With `copy_from_archives`, files in browsed archives
++    /// are copied first and their copies opened.
++    fn open_paths_in_app(
++        &mut self,
++        paths: &[impl AsRef<Path>],
++        copy_from_archives: bool,
++    ) -> Task<Message> {
+         let mut tasks = Vec::new();
+ 
+         // Associate all paths to its MIME type
+@@ -977,6 +990,17 @@ impl App {
+             return self.extract_to(paths);
+         }
+ 
++        if copy_from_archives
++            && paths
++                .iter()
++                .any(|path| crate::archive_browse::is_inside_archive(path.as_ref()))
++        {
++            return Self::open_archive_copies(
++                paths.iter().map(|path| path.as_ref().to_owned()).collect(),
++                None,
++            );
++        }
++
+         'outer: for (mime, paths) in groups {
+             log::debug!("Attempting to launch app\n\tfor: {mime}\n\twith: {paths:?}");
+ 
+@@ -1029,9 +1053,9 @@ impl App {
+             for path in paths {
+                 match open::that_detached(&path) {
+                     Ok(()) => {
+-                        // A file in a browsed archive is gone once the archive is unmounted
++                        // A file in a browsed archive, or a copy of one, is gone after a while
+                         if self.config.show_recents
+-                            && !crate::archive_browse::is_inside_archive(&path)
++                            && !crate::archive_browse::is_temporary(&path)
+                         {
+                             let _ = recently_used_xbel::update_recently_used(
+                                 &path,
+@@ -1051,6 +1075,78 @@ impl App {
+         Task::batch(tasks)
+     }
+ 
++    /// Copies the files in `paths` that are inside browsed archives, in the background, then
++    /// opens them with the others: apps cannot write next to a file in an archive, and it is
++    /// gone once the archive is unmounted. Files that would run open only in an app the user chose.
++    fn open_archive_copies(paths: Vec<PathBuf>, app: Option<Arc<MimeApp>>) -> Task<Message> {
++        Task::future(async move {
++            // An app the user chose gets any file, as a copy that cannot run
++            let chosen = app.is_some();
++            let paths = tokio::task::spawn_blocking(move || {
++                let base = crate::archive_browse::open_copies_dir();
++                paths
++                    .into_iter()
++                    .filter_map(|path| {
++                        if !crate::archive_browse::is_inside_archive(&path) || path.is_dir() {
++                            return Some(path);
++                        }
++                        let mime = mime_icon::mime_for_path(&path, None, false);
++                        if !chosen && crate::archive_browse::runs_when_opened(&mime) {
++                            log::warn!(
++                                "not opening {} from an archive: {mime} files would run",
++                                path.display()
++                            );
++                            return None;
++                        }
++                        let Some(base) = &base else {
++                            log::warn!("failed to open {}: no cache folder", path.display());
++                            return None;
++                        };
++                        log::info!("copying {} from an archive to open it", path.display());
++                        match crate::archive_browse::copy_for_open(&path, base) {
++                            Ok(copy) => Some(copy),
++                            Err(err) => {
++                                log::warn!("failed to copy {} to open it: {err}", path.display());
++                                None
++                            }
++                        }
++                    })
++                    .collect()
++            })
++            .await
++            .unwrap_or_default();
++            cosmic::action::app(Message::OpenArchiveCopies(paths, app))
++        })
++    }
++
++    /// Opens `path` with `app`, chosen by the user.
++    fn open_with_app(&self, app: &MimeApp, path: &Path) {
++        if let Some(mut command) = app.command(&[path]).and_then(|v| v.into_iter().next()) {
++            match spawn_detached(&mut command) {
++                Ok(()) => {
++                    if self.config.show_recents && !crate::archive_browse::is_temporary(path)
++                    {
++                        let _ = recently_used_xbel::update_recently_used(
++                            &path.to_path_buf(),
++                            Self::APP_ID.to_string(),
++                            "cosmic-files".to_string(),
++                            None,
++                        );
++                    }
++                }
++                Err(err) => {
++                    log::warn!("failed to open {} with {:?}: {}", path.display(), app.id, err);
++                }
++            }
++        } else {
++            log::warn!(
++                "failed to open {} with {:?}: failed to get command",
++                path.display(),
++                app.id
++            );
++        }
++    }
++
+     #[cfg(feature = "desktop")]
+     fn launch_desktop_entries(paths: &[impl AsRef<Path>]) {
+         use cosmic::desktop::fde::DesktopEntry;
+@@ -1123,9 +1219,9 @@ impl App {
+                 match spawn_detached(&mut command) {
+                     Ok(()) => {
+                         if self.config.show_recents {
+-                            // A file in a browsed archive is gone once it is unmounted
++                            // A file in a browsed archive, or a copy of one, is gone after a while
+                             for path in paths.iter().filter(|path| {
+-                                !crate::archive_browse::is_inside_archive((*path).as_ref())
++                                !crate::archive_browse::is_temporary((*path).as_ref())
+                             }) {
+                                 let _ = recently_used_xbel::update_recently_used(
+                                     &path.into(),
+@@ -3173,6 +3269,14 @@ impl Application for App {
+         };
+ 
+         let mut commands = vec![app.update_config(), app.update(Message::CheckClipboard)];
++
++        // Copies of files opened from archives are kept a day, for apps that still have them open
++        if let Err(err) = std::thread::Builder::new()
++            .name("archive-copies-cleanup".to_string())
++            .spawn(crate::archive_browse::remove_old_open_copies)
++        {
++            log::warn!("failed to clean up archive file copies: {err}");
++        }
+         app.operation_queue
+             .set_parallel(app.config.parallel_transfers);
+         if matches!(app.mode, Mode::App) {
+@@ -4000,37 +4104,13 @@ impl Application for App {
+                             });
+ 
+                             if let Some((app, _)) = available_apps.get(selected) {
+-                                if let Some(mut command) =
+-                                    app.command(&[&path]).and_then(|v| v.into_iter().next())
+-                                {
+-                                    match spawn_detached(&mut command) {
+-                                        Ok(()) => {
+-                                            if self.config.show_recents
+-                                                && !crate::archive_browse::is_inside_archive(&path)
+-                                            {
+-                                                let _ = recently_used_xbel::update_recently_used(
+-                                                    &path,
+-                                                    Self::APP_ID.to_string(),
+-                                                    "cosmic-files".to_string(),
+-                                                    None,
+-                                                );
+-                                            }
+-                                        }
+-                                        Err(err) => {
+-                                            log::warn!(
+-                                                "failed to open {} with {:?}: {}",
+-                                                path.display(),
+-                                                app.id,
+-                                                err
+-                                            );
+-                                        }
+-                                    }
++                                if crate::archive_browse::is_inside_archive(&path) {
++                                    tasks.push(Self::open_archive_copies(
++                                        vec![path],
++                                        Some(Arc::clone(app)),
++                                    ));
+                                 } else {
+-                                    log::warn!(
+-                                        "failed to open {} with {:?}: failed to get command",
+-                                        path.display(),
+-                                        app.id
+-                                    );
++                                    self.open_with_app(app, &path);
+                                 }
+                             }
+                         }
+@@ -4617,6 +4697,15 @@ impl Application for App {
+                     log::error!("failed to get current executable path: {err}");
+                 }
+             },
++            Message::OpenArchiveCopies(paths, app_opt) => match app_opt {
++                Some(app) => {
++                    for path in &paths {
++                        self.open_with_app(&app, path);
++                    }
++                }
++                None if !paths.is_empty() => return self.open_paths_in_app(&paths, false),
++                None => {}
++            },
+             Message::OpenItemLocation(entity_opt) => {
+                 let selected_paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 return Task::batch(selected_paths.into_iter().filter_map(|path| {
+diff --git a/src/archive_browse.rs b/src/archive_browse.rs
+index e3cccab..fe68965 100644
+--- a/src/archive_browse.rs
++++ b/src/archive_browse.rs
+@@ -11,6 +11,8 @@ use std::io::Read;
+ use std::os::unix::ffi::{OsStrExt, OsStringExt};
+ use std::path::{Component, Path, PathBuf};
+ use std::process::Stdio;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::time::{Duration, SystemTime, UNIX_EPOCH};
+ 
+ /// Archive types the GVFS archive backend can mount. 7z, rar and disk images fail to mount
+ /// ("does not support seeking"), and single compressed files are not archives.
+@@ -251,6 +253,144 @@ pub fn unmount(target: impl AsRef<OsStr>) {
+     }
+ }
+ 
++/// How long copies of files opened from an archive are kept.
++pub const OPEN_COPY_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
++
++/// Where files opened from an archive are copied to, each in a folder of its own:
++/// `$XDG_CACHE_HOME/cosmic-files-tabs/archive-open`.
++pub fn open_copies_dir() -> Option<PathBuf> {
++    Some(dirs::cache_dir()?.join("cosmic-files-tabs/archive-open"))
++}
++
++/// Whether `path` is gone some time after it is opened: inside a mounted archive, or a copy of a
++/// file opened from one. Such paths are not added to recent files.
++pub fn is_temporary(path: &Path) -> bool {
++    is_inside_archive(path) || open_copies_dir().is_some_and(|dir| path.starts_with(dir))
++}
++
++/// Whether opening a file of this type runs it. Such files are not opened from an archive.
++pub fn runs_when_opened(mime: &Mime) -> bool {
++    [
++        "application/x-desktop",
++        "application/x-executable",
++        "application/x-pie-executable",
++        "application/vnd.appimage",
++        "application/x-sharedlib",
++        "application/x-shellscript",
++        "application/x-ms-dos-executable",
++        "application/x-msdownload",
++        "application/x-msi",
++        "application/x-java-archive",
++        "application/vnd.flatpak.ref",
++        "application/vnd.flatpak",
++    ]
++    .contains(&mime.essence_str())
++}
++
++/// The name of the folder a file opened from an archive is copied to: the archive's name, so
++/// people can tell where it came from, then a hash that differs for every copy.
++fn open_copy_dir_name(archive_path: &ArchivePath, nanos: u128, counter: u64) -> OsString {
++    use std::hash::{Hash, Hasher};
++    let mut hasher = std::collections::hash_map::DefaultHasher::new();
++    (&archive_path.archive, &archive_path.inner, nanos, counter).hash(&mut hasher);
++    // Short enough to stay below the file name length limit with the hash
++    let name: String = archive_path
++        .archive
++        .file_name()
++        .map(|name| name.to_string_lossy().chars().take(64).collect())
++        .unwrap_or_default();
++    format!("{name}-{:016x}", hasher.finish()).into()
++}
++
++/// Copies `path`, a file inside a mounted archive, to a new folder in `base` and returns the
++/// copy, which can be changed. Blocks until the whole file is copied.
++pub fn copy_for_open(path: &Path, base: &Path) -> std::io::Result<PathBuf> {
++    use std::io::{Error, ErrorKind};
++    use std::os::unix::fs::PermissionsExt;
++    static COUNTER: AtomicU64 = AtomicU64::new(0);
++
++    let archive_path = parse(path)
++        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "not inside an archive"))?;
++    let file_name = path
++        .file_name()
++        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "no file name"))?;
++    std::fs::create_dir_all(base)?;
++    let nanos = SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .unwrap_or_default()
++        .as_nanos();
++    // A new folder for every copy, so files of the same name never replace each other
++    let dir = loop {
++        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
++        let dir = base.join(open_copy_dir_name(&archive_path, nanos, counter));
++        match std::fs::create_dir(&dir) {
++            Ok(()) => break dir,
++            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
++            Err(err) => return Err(err),
++        }
++    };
++    let copy = dir.join(file_name);
++    let copied = std::fs::copy(path, &copy).and_then(|_| {
++        // Writable, so apps can save it, and never executable
++        let mode = std::fs::metadata(&copy)?.permissions().mode();
++        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode((mode & 0o666) | 0o600))
++    });
++    if let Err(err) = copied {
++        _ = std::fs::remove_dir_all(&dir);
++        return Err(err);
++    }
++    Ok(copy)
++}
++
++/// When a folder in `base` or anything directly in it last changed: saving a copy in place
++/// changes the file, not its folder. Symbolic links are not followed.
++fn last_modified(dir: &Path) -> Option<SystemTime> {
++    let mut newest = std::fs::symlink_metadata(dir).ok()?.modified().ok()?;
++    for entry in std::fs::read_dir(dir).ok()?.filter_map(Result::ok) {
++        if let Ok(modified) = entry.metadata().and_then(|metadata| metadata.modified()) {
++            newest = newest.max(modified);
++        }
++    }
++    Some(newest)
++}
++
++/// The folders in `base` where nothing changed for longer than `max_age` before `now`.
++/// Symbolic links are not followed and not listed.
++pub fn expired_open_copies(base: &Path, now: SystemTime, max_age: Duration) -> Vec<PathBuf> {
++    let Ok(entries) = std::fs::read_dir(base) else {
++        return Vec::new();
++    };
++    entries
++        .filter_map(Result::ok)
++        .filter(|entry| entry.file_type().is_ok_and(|file_type| file_type.is_dir()))
++        .filter(|entry| {
++            last_modified(&entry.path()).is_some_and(|modified| {
++                now.duration_since(modified)
++                    .is_ok_and(|age| age > max_age)
++            })
++        })
++        .map(|entry| entry.path())
++        .collect()
++}
++
++/// Removes the copies of files opened from an archive that are older than a day. Best effort:
++/// failures are logged.
++pub fn remove_old_open_copies() {
++    let Some(base) = open_copies_dir() else {
++        return;
++    };
++    for dir in expired_open_copies(&base, SystemTime::now(), OPEN_COPY_MAX_AGE) {
++        // Removes links inside, never what they point to
++        match std::fs::remove_dir_all(&dir) {
++            Ok(()) => log::info!("removed old archive file copy {}", dir.display()),
++            Err(err) => log::warn!(
++                "failed to remove old archive file copy {}: {err}",
++                dir.display()
++            ),
++        }
++    }
++}
++
+ /// Percent-encodes everything except unreserved characters and `keep`.
+ fn escape(bytes: &[u8], keep: &[u8]) -> String {
+     let mut escaped = String::with_capacity(bytes.len());
+@@ -568,6 +708,109 @@ mod tests {
+         assert_eq!(real_path(archive, Path::new("/tmp/data")), None);
+     }
+ 
++    fn archive_path(archive: &str, inner: &str) -> ArchivePath {
++        ArchivePath {
++            archive: PathBuf::from(archive),
++            root: PathBuf::from("/run/user/1000/gvfs/archive:host=x"),
++            inner: PathBuf::from(inner),
++        }
++    }
++
++    #[test]
++    fn open_copy_folders_name_the_archive() {
++        let path = archive_path("/home/user/Mein Paket.zip", "Ordner/a.txt");
++        let name = open_copy_dir_name(&path, 1, 0);
++        assert!(name.to_str().unwrap().starts_with("Mein Paket.zip-"));
++        assert_eq!(name, open_copy_dir_name(&path, 1, 0));
++        // Every copy gets its own folder, also of the same file at the same time
++        assert_ne!(name, open_copy_dir_name(&path, 1, 1));
++        assert_ne!(name, open_copy_dir_name(&path, 2, 0));
++        let other = archive_path("/home/user/Mein Paket.zip", "Anderer/a.txt");
++        assert_ne!(name, open_copy_dir_name(&other, 1, 0));
++        // Long archive names are cut, so the folder name stays valid
++        let long = archive_path(&format!("/home/user/{}.zip", "ä".repeat(200)), "a.txt");
++        assert!(open_copy_dir_name(&long, 1, 0).len() < 255);
++    }
++
++    #[test]
++    fn opening_copies_files_out_of_the_archive() {
++        use std::os::unix::fs::PermissionsExt;
++        let temp = tempfile::tempdir().unwrap();
++        let uri = mount_uri(Path::new("/home/user/t.zip"));
++        let host = uri.strip_prefix("archive://").unwrap();
++        let root = temp.path().join(format!("gvfs/{FUSE_PREFIX}{host}"));
++        std::fs::create_dir_all(root.join("a")).unwrap();
++        std::fs::create_dir_all(root.join("b")).unwrap();
++        for (dir, text) in [("a", "first"), ("b", "second")] {
++            let file = root.join(dir).join("same.txt");
++            std::fs::write(&file, text).unwrap();
++            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o555)).unwrap();
++        }
++        let base = temp.path().join("cache/archive-open");
++        let first = copy_for_open(&root.join("a/same.txt"), &base).unwrap();
++        let second = copy_for_open(&root.join("b/same.txt"), &base).unwrap();
++        assert_ne!(first, second);
++        for (copy, text) in [(&first, "first"), (&second, "second")] {
++            assert!(copy.starts_with(&base));
++            assert_eq!(copy.file_name().unwrap(), "same.txt");
++            assert_eq!(std::fs::read_to_string(copy).unwrap(), text);
++            let mode = std::fs::metadata(copy).unwrap().permissions().mode();
++            assert_eq!(mode & 0o777, 0o644, "writable, never executable");
++        }
++        // Only files inside an archive are copied
++        let outside = temp.path().join("outside.txt");
++        std::fs::write(&outside, "x").unwrap();
++        assert!(copy_for_open(&outside, &base).is_err());
++    }
++
++    #[test]
++    fn old_copies_are_found() {
++        let temp = tempfile::tempdir().unwrap();
++        let base = temp.path();
++        let day = Duration::from_secs(24 * 60 * 60);
++        std::fs::create_dir(base.join("old")).unwrap();
++        std::fs::create_dir(base.join("new")).unwrap();
++        std::fs::write(base.join("file"), "").unwrap();
++        let old = SystemTime::now() - 2 * day;
++        // A copy saved lately keeps its folder, though the folder itself is old
++        std::fs::create_dir(base.join("saved")).unwrap();
++        std::fs::write(base.join("saved/a.txt"), "edited").unwrap();
++        for dir in ["old", "saved"] {
++            std::fs::File::open(base.join(dir))
++                .unwrap()
++                .set_modified(old)
++                .unwrap();
++        }
++        // A link to an old folder elsewhere is never followed
++        let elsewhere = tempfile::tempdir().unwrap();
++        std::fs::File::open(elsewhere.path())
++            .unwrap()
++            .set_modified(old)
++            .unwrap();
++        std::os::unix::fs::symlink(elsewhere.path(), base.join("link")).unwrap();
++
++        let now = SystemTime::now();
++        assert_eq!(expired_open_copies(base, now, day), vec![base.join("old")]);
++        let mut later = expired_open_copies(base, now + 2 * day, day);
++        later.sort();
++        assert_eq!(
++            later,
++            vec![base.join("new"), base.join("old"), base.join("saved")]
++        );
++        assert!(expired_open_copies(&base.join("missing"), now, day).is_empty());
++    }
++
++    #[test]
++    fn files_that_run_are_known() {
++        let runs = |mime: &str| runs_when_opened(&mime.parse().unwrap());
++        assert!(runs("application/x-desktop"));
++        assert!(runs("application/x-executable"));
++        assert!(runs("application/vnd.appimage"));
++        assert!(runs("application/x-ms-dos-executable"));
++        assert!(!runs("text/plain"));
++        assert!(!runs("image/png"));
++    }
++
+     #[test]
+     fn other_paths_are_not_archives() {
+         for path in [
+diff --git a/src/tab.rs b/src/tab.rs
+index 1ab4838..f74d577 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -1760,10 +1760,19 @@ impl Tab {
+                             .and_then(|item| {
+                                 let location = item.location_opt.as_ref()?;
+                                 let path = location.path_opt()?;
++                                // Never run a desktop entry from inside a browsed archive
++                                if crate::archive_browse::is_inside_archive(path) {
++                                    return None;
++                                }
+                                 cosmic::desktop::load_desktop_file(&[language.into()], path.into())
+                             })
+                     },
+-                    |path| cosmic::desktop::load_desktop_file(&[language.into()], path),
++                    |path| {
++                        if crate::archive_browse::is_inside_archive(&path) {
++                            return None;
++                        }
++                        cosmic::desktop::load_desktop_file(&[language.into()], path)
++                    },
+                 ) {
+                     Some(entry) => commands.push(Command::ExecEntryAction(entry, action)),
+                     None => log::warn!("Invalid desktop entry path passed to ExecEntryAction"),

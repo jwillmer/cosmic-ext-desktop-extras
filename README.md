@@ -21,7 +21,7 @@ Formerly `cosmic-desktop-extras`; old links redirect.
   files and inside COSMIC's own editor. Every tab comes back after a restart, unsaved drafts
   included.
 - **Files:** copies and moves wait in a queue, continue after a restart and are faster with many small
-  files. Folders of pictures open as a large grid with a preview, and 7z archives work too.
+  files. Folders of pictures open as a large grid with a preview, zip and tar files open like folders, and 7z archives work too.
 - **Helpers:** windows stay on their workspaces across logins, Super+D shows the desktop, and tray
   icons keep their colours.
 
@@ -79,6 +79,8 @@ original.
 **Photo folders.** Switch a folder of pictures to a large grid by right click, and it stays that way: every folder
 remembers its view. Look through the pictures in a large preview, mark the best ones with one key, and copy or
 move them together.
+
+**Zip and tar like folders.** Double-click a zip or tar to look inside without extracting, open single files, or copy them out.
 
 **7z, RAR and ISO.** Create 7z archives with a password, test them for errors, and open 7z, RAR and ISO files.
 Needs the `7zip` package.

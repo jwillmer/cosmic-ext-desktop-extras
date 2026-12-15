@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:01:24 +0100
-Subject: [PATCH 06/23] Test archives for errors from the context menu
+Subject: [PATCH 06/29] Test archives for errors from the context menu
 
 Runs as a queued operation. Says when there are no errors, and names the broken files otherwise.
 Failed operations no longer keep or show the password.

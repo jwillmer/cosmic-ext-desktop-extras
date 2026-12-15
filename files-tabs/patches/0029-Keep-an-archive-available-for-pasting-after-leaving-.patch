@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 15 Dec 2026 09:14:07 +0100
+Subject: [PATCH 29/29] Keep an archive available for pasting after leaving it
+
+Files copied from a browsed archive could not be pasted once the archive
+was left, because leaving it unmounted it. An archive now stays mounted
+while the clipboard holds files from it. A paste, Copy to or drop from an
+archive that is no longer mounted mounts it again first; if that fails,
+the "Could not open as a folder" message shows.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/src/app.rs b/src/app.rs
+index 72b99f5..660301a 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -361,6 +361,12 @@ pub enum Message {
+         Option<tab::ArchiveReturn>,
+         Result<(PathBuf, bool), String>,
+     ),
++    /// An archive that an operation copies from was mounted again, or could not be mounted.
++    ArchiveMountedForOperation(
++        Operation,
++        crate::archive_browse::ArchivePath,
++        Result<(PathBuf, bool), String>,
++    ),
+     CloseToast(widget::ToastId),
+     Compress(Option<Entity>),
+     Config(Config),
+@@ -900,14 +906,24 @@ impl App {
+         entity_opt: Option<Entity>,
+         return_to: Option<tab::ArchiveReturn>,
+     ) -> Task<Message> {
++        Self::mount_archive_root(archive.clone()).map(move |result| {
++            cosmic::action::app(Message::ArchiveMounted(
++                entity_opt,
++                archive.clone(),
++                return_to.clone(),
++                result,
++            ))
++        })
++    }
++
++    /// Mounts an archive: its FUSE directory, and whether this process mounted it.
++    fn mount_archive_root(archive: PathBuf) -> cosmic::Task<Result<(PathBuf, bool), String>> {
+         #[cfg(feature = "gvfs")]
+         if let Some(mounter) = MOUNTERS.values().next() {
+             let uri = crate::archive_browse::mount_uri(&archive);
+             return mounter.network_drive(uri.clone()).then(move |mounted| {
+                 let uri = uri.clone();
+-                let archive = archive.clone();
+-                let return_to = return_to.clone();
+-                Task::future(async move {
++                cosmic::Task::future(async move {
+                     // Not mounted here can still mean mounted already, by this or another process
+                     let root = tokio::task::spawn_blocking({
+                         let uri = uri.clone();
+@@ -916,7 +932,7 @@ impl App {
+                     .await
+                     .ok()
+                     .flatten();
+-                    let result = match root {
++                    match root {
+                         Some(root) => Ok((root, mounted)),
+                         None => {
+                             if mounted {
+@@ -925,19 +941,12 @@ impl App {
+                             }
+                             Err("archive could not be mounted as a folder".to_string())
+                         }
+-                    };
+-                    cosmic::action::app(Message::ArchiveMounted(
+-                        entity_opt, archive, return_to, result,
+-                    ))
++                    }
+                 })
+             });
+         }
+-        Task::done(cosmic::action::app(Message::ArchiveMounted(
+-            entity_opt,
+-            archive,
+-            return_to,
+-            Err("archives cannot be mounted without GVFS".to_string()),
+-        )))
++        let _ = archive;
++        cosmic::Task::done(Err("archives cannot be mounted without GVFS".to_string()))
+     }
+ 
+     /// Unmounts the archives this process mounted that no tab shows any more.
+@@ -946,11 +955,15 @@ impl App {
+         if self.archive_mounts.is_empty() || !self.pending_operations.is_empty() {
+             return;
+         }
+-        let in_use: FxHashSet<PathBuf> = (self.tab_model.iter())
++        let mut in_use: FxHashSet<PathBuf> = (self.tab_model.iter())
+             .filter_map(|entity| self.tab_model.data::<Tab>(entity))
+             .filter_map(|tab| crate::archive_browse::parse(tab.location.path_opt()?))
+             .map(|archive_path| archive_path.root)
+             .collect();
++        // What was copied from an archive can still be pasted after leaving it
++        if let ClipboardCache::Files(contents) = &self.clipboard_cache {
++            in_use.extend(crate::archive_browse::roots(&contents.paths));
++        }
+         self.archive_mounts.retain(|root| {
+             let keep = in_use.contains(root);
+             if !keep {
+@@ -1641,10 +1654,37 @@ impl App {
+     }
+ 
+     fn operation(&mut self, operation: Operation) -> Task<Message> {
++        self.operation_remounting(operation, true)
++    }
++
++    /// `remount`: mount an archive left since again for a copy from it; false after one try.
++    fn operation_remounting(&mut self, operation: Operation, remount: bool) -> Task<Message> {
+         // Browsed archives are read-only: a move out of one copies, a write into one is refused
+         let Some(operation) = crate::archive_browse::guard(operation) else {
+             return self.archive_read_only();
+         };
++        // A copy from an archive left since is pasted from the archive mounted again. Mounts made
++        // here are known, so only other ones are looked at, which can hang the window if stuck.
++        if let Operation::Copy { paths, .. } = &operation
++            && let Some(archive_path) = crate::archive_browse::first_unmounted(paths, |root| {
++                self.archive_mounts.contains(root) || root.is_dir()
++            })
++        {
++            if !remount {
++                log::warn!(
++                    "archive {} is still not available after mounting it again",
++                    archive_path.archive.display()
++                );
++                return self.archive_browse_failed(&archive_path.archive);
++            }
++            return Self::mount_archive_root(archive_path.archive.clone()).map(move |result| {
++                cosmic::action::app(Message::ArchiveMountedForOperation(
++                    operation.clone(),
++                    archive_path.clone(),
++                    result,
++                ))
++            });
++        }
+         let queued = is_queued(&operation);
+         let transfer = queued
+             .then(transfer::default_dir)
+@@ -3858,6 +3898,36 @@ impl Application for App {
+                     return Task::batch([toast, self.open_file_in_app(&[archive])]);
+                 }
+             },
++            Message::ArchiveMountedForOperation(operation, archive_path, result) => match result {
++                Ok((root, mounted_here)) => {
++                    if mounted_here {
++                        self.archive_mounts.insert(root.clone());
++                    }
++                    // GVFS names the FUSE directory after the archive file, so it is the same
++                    let operation = match operation {
++                        Operation::Copy { paths, to } if root != archive_path.root => {
++                            Operation::Copy {
++                                paths: crate::archive_browse::move_to_root(
++                                    paths,
++                                    &archive_path.root,
++                                    &root,
++                                ),
++                                to,
++                            }
++                        }
++                        operation => operation,
++                    };
++                    return self.operation_remounting(operation, false);
++                }
++                Err(err) => {
++                    log::warn!(
++                        "failed to mount archive {} to copy from it: {err}",
++                        archive_path.archive.display()
++                    );
++                    self.unmount_unused_archives();
++                    return self.archive_browse_failed(&archive_path.archive);
++                }
++            },
+             Message::Compress(entity_opt) => {
+                 if self.writes_into_archive(entity_opt) {
+                     return self.archive_read_only();
+@@ -5156,6 +5226,8 @@ impl Application for App {
+             }
+             Message::ClipboardCached(cache) => {
+                 self.clipboard_cache = cache;
++                // An archive kept for pasting from it is not needed once something else is copied
++                self.unmount_unused_archives();
+             }
+             Message::PendingCancel(id) => {
+                 self.operation_queue.cancel(id);
+diff --git a/src/archive_browse.rs b/src/archive_browse.rs
+index fe68965..8c76405 100644
+--- a/src/archive_browse.rs
++++ b/src/archive_browse.rs
+@@ -91,6 +91,38 @@ pub fn is_inside_archive(path: &Path) -> bool {
+     parse(path).is_some()
+ }
+ 
++/// The FUSE directories of the archives that `paths` are in.
++pub fn roots(paths: &[PathBuf]) -> impl Iterator<Item = PathBuf> + '_ {
++    paths
++        .iter()
++        .filter_map(|path| parse(path))
++        .map(|archive_path| archive_path.root)
++}
++
++/// The first of `paths` that is in an archive whose FUSE directory is gone, as `is_dir` tells.
++pub fn first_unmounted(
++    paths: &[PathBuf],
++    is_dir: impl Fn(&Path) -> bool,
++) -> Option<ArchivePath> {
++    paths
++        .iter()
++        .filter_map(|path| parse(path))
++        .find(|archive_path| !is_dir(&archive_path.root))
++}
++
++/// `paths` with those in the FUSE directory `old_root` moved to `new_root`, where the same
++/// archive was mounted again.
++pub fn move_to_root(paths: Vec<PathBuf>, old_root: &Path, new_root: &Path) -> Vec<PathBuf> {
++    paths
++        .into_iter()
++        .map(|path| match path.strip_prefix(old_root) {
++            Ok(inner) if inner.as_os_str().is_empty() => new_root.to_path_buf(),
++            Ok(inner) => new_root.join(inner),
++            Err(_) => path,
++        })
++        .collect()
++}
++
+ /// The name to show for `path` when it is the root of a mounted archive: the archive file's name.
+ pub fn root_name(path: &Path) -> Option<String> {
+     let archive_path =
+@@ -826,4 +858,48 @@ mod tests {
+             assert!(!is_inside_archive(Path::new(path)));
+         }
+     }
++
++    #[test]
++    fn roots_of_clipboard_paths() {
++        let a = fuse_dir(&mount_uri(Path::new("/tmp/Mein Paket.zip")));
++        let b = fuse_dir(&mount_uri(Path::new("/tmp/b.tar")));
++        let paths = vec![
++            a.join("top.txt"),
++            PathBuf::from("/home/user/x.txt"),
++            b.clone(),
++            a.join("dir/deep.txt"),
++        ];
++        let found: Vec<PathBuf> = roots(&paths).collect();
++        assert_eq!(found, vec![a.clone(), b, a]);
++        assert_eq!(roots(&[PathBuf::from("/home/user/x.txt")]).count(), 0);
++    }
++
++    #[test]
++    fn first_unmounted_archive() {
++        let a = fuse_dir(&mount_uri(Path::new("/tmp/a.zip")));
++        let b = fuse_dir(&mount_uri(Path::new("/tmp/b.zip")));
++        let paths = vec![
++            PathBuf::from("/home/user/x.txt"),
++            a.join("one.txt"),
++            b.join("two.txt"),
++        ];
++        let found = first_unmounted(&paths, |root| root == a).unwrap();
++        assert_eq!(found.archive, Path::new("/tmp/b.zip"));
++        assert_eq!(found.root, b);
++        assert_eq!(first_unmounted(&paths, |_| true), None);
++        assert_eq!(first_unmounted(&paths[..1], |_| false), None);
++    }
++
++    #[test]
++    fn paths_move_to_new_root() {
++        let old = PathBuf::from("/run/user/1000/gvfs/archive:host=old");
++        let new = PathBuf::from("/run/user/1000/gvfs/archive:host=new");
++        let other = PathBuf::from("/run/user/1000/gvfs/archive:host=other/c.txt");
++        let moved = move_to_root(
++            vec![old.join("a/b.txt"), old.clone(), other.clone()],
++            &old,
++            &new,
++        );
++        assert_eq!(moved, vec![new.join("a/b.txt"), new, other]);
++    }
+ }

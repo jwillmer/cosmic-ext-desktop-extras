@@ -87,9 +87,22 @@ or move them all together. Marks are gone when you close the tab.
 
 ## Archives
 
-A double click opens an archive in the default app for its type, such as Archive Manager, so you can
-look inside and open or extract single files. Without a default app it opens the extract dialog, as
-stock Files always does. **Extract** and **Extract To...** stay in the right-click menu.
+A double click on a zip or tar file (also `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`) opens it like a
+folder in the same tab, as in Windows Explorer. The path bar shows it as `Downloads › Photos.zip › Folder`
+and Back leaves it again.
+
+- **Read-only.** Nothing can be written into an archive: rename, delete, paste and new folder are off, and
+  dragging files out copies them. Files says so when something tries.
+- **Opening a file** inside opens a temporary copy, so the app can work normally. Changes stay in that copy,
+  not in the archive. Copies older than a day are removed when Files starts.
+- **Extract all** and **Open in archive manager** are in the File menu and on a right click inside.
+- A program inside an archive is not started from there; extract it first.
+- A damaged archive shows a message with a button for Archive Manager. A password-protected zip opens, but
+  its files cannot be read: use Archive Manager or Extract for those.
+
+Other archive types (7z, RAR, ISO) open in the default app for their type, such as Archive Manager.
+Without one, the extract dialog opens, as stock Files always does. **Extract** and **Extract To...** stay in
+the right-click menu.
 
 With 7-Zip installed (`sudo apt install 7zip`, for compressed RAR files also `7zip-rar`), the right-click
 menu can do more:

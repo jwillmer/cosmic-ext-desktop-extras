@@ -1,0 +1,717 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 15 Dec 2026 09:06:28 +0100
+Subject: [PATCH 28/29] Extract all, Archive Manager and clear messages inside
+ archives
+
+Inside a browsed zip or tar archive, the File menu and the context menu
+on empty space now offer "Extract all", which extracts the whole archive
+with the extract dialog, starting in the folder that holds it, and "Open
+in archive manager", shown only when an app other than Files is the
+default for the archive's type.
+
+Files now says what went wrong instead of failing silently: when an
+archive cannot be opened as a folder (with a button to open it in the
+archive manager, if there is one; else the extract dialog opens as
+before), when something would change a read-only archive, when a program
+inside an archive is not started, and when a file cannot be read from an
+archive because it is damaged or protected by a password.
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index 7fe5ebd..ecfe68e 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -65,6 +65,12 @@ split-fat32 = 4 GB (passt auf FAT32)
+ extract-password-required = Passwort erforderlich
+ extract-to = Entpacken nach ...
+ extract-to-title = In Ordner entpacken
++extract-all = Alles entpacken
++open-in-archive-manager = In Archivverwaltung öffnen
++archive-browse-failed = „{ $name }“ konnte nicht als Ordner geöffnet werden
++open-failed = Öffnen nicht möglich: { $names }. { $reason }
++archive-read-only = Archive sind schreibgeschützt. Zum Ändern des Inhalts zuerst entpacken.
++archive-program-not-started = Programme werden nicht aus einem Archiv heraus gestartet. Zuerst entpacken.
+ 
+ ## 7-Zip
+ 
+@@ -288,6 +294,7 @@ reason-too-large = Die Datei ist zu groß für dieses Laufwerk. FAT32 erlaubt h
+ reason-name = Das Laufwerk erlaubt diesen Namen nicht.
+ reason-connection = Die Verbindung zum Laufwerk oder zur Netzwerkfreigabe wurde unterbrochen.
+ reason-io = Das Laufwerk meldet einen Lese- oder Schreibfehler.
++reason-archive = Es konnte nicht aus dem Archiv gelesen werden. Das Archiv ist eventuell beschädigt oder mit einem Passwort geschützt.
+ transfer-files = { $done } von { $total } Dateien
+ transfer-checking = { $name } wird geprüft
+ transfers-waiting = { $count } wartend
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 4001d86..20d04ad 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -69,6 +69,12 @@ copy-to-button-label = Copy
+ extract-password-required = Password required
+ extract-to = Extract To...
+ extract-to-title = Extract to folder
++extract-all = Extract all
++open-in-archive-manager = Open in archive manager
++archive-browse-failed = Could not open "{$name}" as a folder
++open-failed = Could not open {$names}. {$reason}
++archive-read-only = Archives are read-only. Extract them first to change their content.
++archive-program-not-started = Programs are not started from inside an archive. Extract it first.
+ 
+ ## 7-Zip
+ archive-program-missing = 7-Zip is not installed. Install it with: sudo apt install 7zip
+@@ -282,6 +288,7 @@ reason-too-large = The file is too large for this drive. FAT32 drives take up to
+ reason-name = The drive does not allow this name.
+ reason-connection = The connection to the drive or network share was lost.
+ reason-io = The drive reported a read or write error.
++reason-archive = It could not be read from the archive. The archive may be damaged or protected by a password.
+ transfer-files = {$done} of {$total} files
+ transfer-checking = Checking {$name}
+ transfers-waiting = {$count} waiting
+diff --git a/src/app.rs b/src/app.rs
+index bf2f68c..72b99f5 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -151,6 +151,7 @@ pub enum Action {
+     EmptyTrash,
+     #[cfg(feature = "desktop")]
+     ExecEntryAction(usize),
++    ExtractAll,
+     ExtractHere,
+     ExtractTo,
+     Gallery,
+@@ -167,6 +168,7 @@ pub enum Action {
+     NewFile,
+     NewFolder,
+     Open,
++    OpenInArchiveManager,
+     OpenInNewTab,
+     OpenInNewWindow,
+     OpenItemLocation,
+@@ -227,6 +229,7 @@ impl Action {
+             Self::EditLocation => Message::TabMessage(entity_opt, tab::Message::EditLocationEnable),
+             Self::Eject => Message::Eject,
+             Self::EmptyTrash => Message::TabMessage(None, tab::Message::EmptyTrash),
++            Self::ExtractAll => Message::ExtractAll(entity_opt),
+             Self::ExtractHere => Message::ExtractHere(entity_opt),
+             Self::ExtractTo => Message::ExtractTo(entity_opt),
+             #[cfg(feature = "desktop")]
+@@ -247,6 +250,7 @@ impl Action {
+             Self::NewFile => Message::NewItem(entity_opt, false),
+             Self::NewFolder => Message::NewItem(entity_opt, true),
+             Self::Open => Message::TabMessage(entity_opt, tab::Message::Open(None)),
++            Self::OpenInArchiveManager => Message::OpenInArchiveManager(entity_opt),
+             Self::OpenInNewTab => Message::OpenInNewTab(entity_opt),
+             Self::OpenInNewWindow => Message::OpenInNewWindow(entity_opt),
+             Self::OpenItemLocation => Message::OpenItemLocation(entity_opt),
+@@ -378,6 +382,8 @@ pub enum Message {
+     DialogPush(DialogPage, Option<widget::Id>),
+     DialogUpdate(DialogPage),
+     DialogUpdateComplete(DialogPage),
++    /// Extracts the whole archive the tab shows a folder of.
++    ExtractAll(Option<Entity>),
+     ExtractHere(Option<Entity>),
+     ExtractTo(Option<Entity>),
+     ExtractToResult(DialogResult),
+@@ -411,8 +417,13 @@ pub enum Message {
+     NotifyEvents(Vec<DebouncedEvent>),
+     NotifyWatcher(WatcherWrapper),
+     /// Files to open, with the files from browsed archives replaced by temporary copies, in the
+-    /// app the user chose, if any, else in the default apps.
+-    OpenArchiveCopies(Vec<PathBuf>, Option<Arc<MimeApp>>),
++    /// app the user chose, if any, else in the default apps. With messages for the files that
++    /// are not opened.
++    OpenArchiveCopies(Vec<PathBuf>, Option<Arc<MimeApp>>, Vec<String>),
++    /// Opens the archive the tab shows a folder of in the archive manager.
++    OpenInArchiveManager(Option<Entity>),
++    /// Opens an archive that could not be browsed in the archive manager, from a message.
++    OpenInArchiveManagerToast(widget::ToastId, PathBuf),
+     OpenTerminal(Option<Entity>),
+     OpenInNewTab(Option<Entity>),
+     OpenInNewWindow(Option<Entity>),
+@@ -1082,9 +1093,12 @@ impl App {
+         Task::future(async move {
+             // An app the user chose gets any file, as a copy that cannot run
+             let chosen = app.is_some();
+-            let paths = tokio::task::spawn_blocking(move || {
++            let (paths, notices) = tokio::task::spawn_blocking(move || {
+                 let base = crate::archive_browse::open_copies_dir();
+-                paths
++                let mut notices = Vec::new();
++                // Why files could not be copied, with the files, to tell once for each reason
++                let mut failed: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
++                let paths = paths
+                     .into_iter()
+                     .filter_map(|path| {
+                         if !crate::archive_browse::is_inside_archive(&path) || path.is_dir() {
+@@ -1096,6 +1110,7 @@ impl App {
+                                 "not opening {} from an archive: {mime} files would run",
+                                 path.display()
+                             );
++                            notices.push(fl!("archive-program-not-started"));
+                             return None;
+                         }
+                         let Some(base) = &base else {
+@@ -1107,15 +1122,27 @@ impl App {
+                             Ok(copy) => Some(copy),
+                             Err(err) => {
+                                 log::warn!("failed to copy {} to open it: {err}", path.display());
++                                // Reading a file GVFS cannot unpack, damaged or behind a password
++                                let reason = if err.raw_os_error() == Some(libc::EIO) {
++                                    fl!("reason-archive")
++                                } else {
++                                    crate::operation::words::io_reason(&err)
++                                };
++                                failed.entry(reason).or_default().push(path);
+                                 None
+                             }
+                         }
+                     })
+-                    .collect()
++                    .collect();
++                notices.extend(failed.into_iter().map(|(reason, paths)| {
++                    let names = crate::operation::words::names(&paths);
++                    fl!("open-failed", names = names, reason = reason)
++                }));
++                (paths, notices)
+             })
+             .await
+             .unwrap_or_default();
+-            cosmic::action::app(Message::OpenArchiveCopies(paths, app))
++            cosmic::action::app(Message::OpenArchiveCopies(paths, app, notices))
+         })
+     }
+ 
+@@ -1205,6 +1232,62 @@ impl App {
+             .is_some_and(|app| app.is_default(mime) && app.id != Self::APP_ID)
+     }
+ 
++    /// The app the user picked for an archive's type, other than Files: an archive manager.
++    /// Goes by the name only, so it can be asked on every redraw.
++    fn archive_manager(&self, archive: &Path) -> Option<Arc<MimeApp>> {
++        let mime = mime_icon::mime_for_path(archive, None, true);
++        if !self.has_default_app(&mime) {
++            return None;
++        }
++        self.mime_app_cache.get(&mime).first().cloned()
++    }
++
++    /// The archive file the tab shows a folder of, if any.
++    fn tab_archive(&self, entity_opt: Option<Entity>) -> Option<PathBuf> {
++        let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
++        let tab = self.tab_model.data::<Tab>(entity)?;
++        Some(crate::archive_browse::parse(tab.location.path_opt()?)?.archive)
++    }
++
++    /// Whether the archive the tab shows a folder of can be opened in an archive manager.
++    fn tab_has_archive_manager(&self, tab: &Tab) -> bool {
++        (tab.location.path_opt())
++            .and_then(|path| crate::archive_browse::parse(path))
++            .is_some_and(|archive_path| self.archive_manager(&archive_path.archive).is_some())
++    }
++
++    /// Tells that an archive could not be browsed like a folder, with a button that opens it in
++    /// the archive manager, if there is one.
++    fn archive_browse_failed(&mut self, archive: &Path) -> Task<Message> {
++        let mut toast = widget::toaster::Toast::new(fl!(
++            "archive-browse-failed",
++            name = crate::operation::words::shown_name(archive)
++        ));
++        if self.archive_manager(archive).is_some() {
++            let archive = archive.to_path_buf();
++            toast = toast
++                .action(fl!("open-in-archive-manager"), move |id| {
++                    Message::OpenInArchiveManagerToast(id, archive.clone())
++                })
++                .duration(widget::toaster::Duration::Long);
++        }
++        self.toasts.push(toast).map(cosmic::Action::App)
++    }
++
++    /// Tells that something was not done because it would change a browsed archive.
++    fn archive_read_only(&mut self) -> Task<Message> {
++        (self.toasts.push(widget::toaster::Toast::new(fl!("archive-read-only"))))
++            .map(cosmic::Action::App)
++    }
++
++    /// Opens an archive file in the archive manager, if there is one.
++    fn open_in_archive_manager(&self, archive: &Path) {
++        match self.archive_manager(archive) {
++            Some(app) => self.open_with_app(&app, archive),
++            None => log::warn!("no archive manager to open {}", archive.display()),
++        }
++    }
++
+     fn launch_from_mime_cache<P>(&self, mime: &Mime, paths: &[P]) -> bool
+     where
+         P: std::fmt::Debug + AsRef<Path> + AsRef<std::ffi::OsStr>,
+@@ -1494,6 +1577,7 @@ impl App {
+     fn delete(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> Task<Message> {
+         let mut dialog_paths = Vec::new();
+         let mut trash_paths = Vec::new();
++        let mut in_archive = false;
+ 
+         for path in paths {
+             // A browsed archive is read-only, also for a drop onto the trash
+@@ -1502,6 +1586,7 @@ impl App {
+                     "not deleting {}: browsed archives are read-only",
+                     path.display()
+                 );
++                in_archive = true;
+                 continue;
+             }
+             //TODO: is there a smarter way to check this? (like checking for trash folders)
+@@ -1520,6 +1605,9 @@ impl App {
+         }
+ 
+         let mut tasks = Vec::new();
++        if in_archive {
++            tasks.push(self.archive_read_only());
++        }
+         if !dialog_paths.is_empty() {
+             tasks.push(self.update(Message::DialogPush(
+                 DialogPage::PermanentlyDelete {
+@@ -1555,7 +1643,7 @@ impl App {
+     fn operation(&mut self, operation: Operation) -> Task<Message> {
+         // Browsed archives are read-only: a move out of one copies, a write into one is refused
+         let Some(operation) = crate::archive_browse::guard(operation) else {
+-            return Task::none();
++            return self.archive_read_only();
+         };
+         let queued = is_queued(&operation);
+         let transfer = queued
+@@ -3752,18 +3840,27 @@ impl Application for App {
+                 }
+                 Err(err) => {
+                     log::warn!("failed to browse archive {}: {err}", archive.display());
++                    let has_manager = self.archive_manager(&archive).is_some();
++                    let toast = self.archive_browse_failed(&archive);
+                     if let Some(archive_return) = return_to {
+-                        return self.update(Message::TabMessage(
+-                            entity_opt,
+-                            tab::Message::ArchiveRemounted(archive_return, Err(archive)),
+-                        ));
++                        return Task::batch([
++                            toast,
++                            self.update(Message::TabMessage(
++                                entity_opt,
++                                tab::Message::ArchiveRemounted(archive_return, Err(archive)),
++                            )),
++                        ]);
++                    }
++                    // The message offers the archive manager; without one, the extract dialog opens
++                    if has_manager {
++                        return toast;
+                     }
+-                    return self.open_file_in_app(&[archive]);
++                    return Task::batch([toast, self.open_file_in_app(&[archive])]);
+                 }
+             },
+             Message::Compress(entity_opt) => {
+                 if self.writes_into_archive(entity_opt) {
+-                    return Task::none();
++                    return self.archive_read_only();
+                 }
+                 let paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 if let Some(current_path) = paths.first()
+@@ -3859,7 +3956,7 @@ impl Application for App {
+             }
+             Message::Cut(entity_opt) => {
+                 if self.writes_into_archive(entity_opt) {
+-                    return Task::none();
++                    return self.archive_read_only();
+                 }
+                 self.set_cut(entity_opt);
+                 let paths = self.selected_paths(entity_opt);
+@@ -3890,7 +3987,7 @@ impl Application for App {
+             }
+             Message::Delete(entity_opt) => {
+                 if self.writes_into_archive(entity_opt) {
+-                    return Task::none();
++                    return self.archive_read_only();
+                 }
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 if let Some(tab) = self.tab_model.data::<Tab>(entity) {
+@@ -4176,7 +4273,7 @@ impl Application for App {
+             }
+             Message::ExtractHere(entity_opt) => {
+                 if self.writes_into_archive(entity_opt) {
+-                    return Task::none();
++                    return self.archive_read_only();
+                 }
+                 let paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 if let Some(destination) = paths
+@@ -4191,6 +4288,11 @@ impl Application for App {
+                     });
+                 }
+             }
++            Message::ExtractAll(entity_opt) => {
++                if let Some(archive) = self.tab_archive(entity_opt) {
++                    return self.extract_to(&[archive]);
++                }
++            }
+             Message::ExtractTo(entity_opt) => {
+                 let selected_paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 return self.extract_to(&selected_paths);
+@@ -4440,7 +4542,7 @@ impl Application for App {
+             }
+             Message::MoveTo(entity_opt) => {
+                 if self.writes_into_archive(entity_opt) {
+-                    return Task::none();
++                    return self.archive_read_only();
+                 }
+                 let selected_paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 return self.move_to(&selected_paths);
+@@ -4533,7 +4635,7 @@ impl Application for App {
+             }
+             Message::NewItem(entity_opt, dir) => {
+                 if self.writes_into_archive(entity_opt) {
+-                    return Task::none();
++                    return self.archive_read_only();
+                 }
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 if let Some(tab) = self.tab_model.data_mut::<Tab>(entity)
+@@ -4697,15 +4799,37 @@ impl Application for App {
+                     log::error!("failed to get current executable path: {err}");
+                 }
+             },
+-            Message::OpenArchiveCopies(paths, app_opt) => match app_opt {
+-                Some(app) => {
+-                    for path in &paths {
+-                        self.open_with_app(&app, path);
++            Message::OpenArchiveCopies(paths, app_opt, mut notices) => {
++                // One message for each kind of problem, not for each file
++                notices.sort();
++                notices.dedup();
++                let mut tasks: Vec<_> = notices
++                    .into_iter()
++                    .map(|notice| {
++                        (self.toasts.push(widget::toaster::Toast::new(notice)))
++                            .map(cosmic::Action::App)
++                    })
++                    .collect();
++                match app_opt {
++                    Some(app) => {
++                        for path in &paths {
++                            self.open_with_app(&app, path);
++                        }
+                     }
++                    None if !paths.is_empty() => tasks.push(self.open_paths_in_app(&paths, false)),
++                    None => {}
+                 }
+-                None if !paths.is_empty() => return self.open_paths_in_app(&paths, false),
+-                None => {}
+-            },
++                return Task::batch(tasks);
++            }
++            Message::OpenInArchiveManager(entity_opt) => {
++                if let Some(archive) = self.tab_archive(entity_opt) {
++                    self.open_in_archive_manager(&archive);
++                }
++            }
++            Message::OpenInArchiveManagerToast(id, archive) => {
++                self.toasts.remove(id);
++                self.open_in_archive_manager(&archive);
++            }
+             Message::OpenItemLocation(entity_opt) => {
+                 let selected_paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 return Task::batch(selected_paths.into_iter().filter_map(|path| {
+@@ -4794,7 +4918,7 @@ impl Application for App {
+             }
+             Message::Paste(entity_opt) => {
+                 if self.writes_into_archive(entity_opt) {
+-                    return Task::none();
++                    return self.archive_read_only();
+                 }
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 if let Some(tab) = self.tab_model.data_mut::<Tab>(entity)
+@@ -5127,7 +5251,7 @@ impl Application for App {
+             }
+             Message::PermanentlyDelete(entity_opt) => {
+                 if self.writes_into_archive(entity_opt) {
+-                    return Task::none();
++                    return self.archive_read_only();
+                 }
+                 let paths: Box<[_]> = self.selected_paths(entity_opt).collect();
+                 if !paths.is_empty() {
+@@ -5214,7 +5338,7 @@ impl Application for App {
+             }
+             Message::Rename(entity_opt) => {
+                 if self.writes_into_archive(entity_opt) {
+-                    return Task::none();
++                    return self.archive_read_only();
+                 }
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 if let Some(tab) = self.tab_model.data_mut::<Tab>(entity)
+@@ -7482,6 +7606,8 @@ impl Application for App {
+             &self.modifiers,
+             &self.key_binds,
+             self.clipboard_has_content(),
++            (self.tab_model.active_data::<Tab>())
++                .is_some_and(|tab| self.tab_has_archive_manager(tab)),
+         )]
+     }
+ 
+@@ -7577,6 +7703,7 @@ impl Application for App {
+                     &self.modifiers,
+                     self.clipboard_has_content(),
+                     &self.config.context_actions,
++                    self.tab_has_archive_manager(tab),
+                 )
+                 .map(move |message| Message::TabMessage(Some(entity), message));
+             tab_column = tab_column.push(tab_view);
+@@ -7607,6 +7734,7 @@ impl Application for App {
+                                 &window.modifiers,
+                                 self.clipboard_has_content(),
+                                 &self.config.context_actions,
++                                self.tab_has_archive_manager(tab),
+                             )
+                             .map(move |message| Message::TabMessage(Some(*entity), message)),
+                         None => widget::space::vertical().into(),
+diff --git a/src/dialog.rs b/src/dialog.rs
+index a48cf34..40cd264 100644
+--- a/src/dialog.rs
++++ b/src/dialog.rs
+@@ -1945,7 +1945,7 @@ impl Application for App {
+ 
+         col = col.push(
+             self.tab
+-                .view(&self.key_binds, &self.modifiers, false, &[])
++                .view(&self.key_binds, &self.modifiers, false, &[], false)
+                 .map(Message::TabMessage),
+         );
+ 
+diff --git a/src/menu.rs b/src/menu.rs
+index 5e7fb8d..34f548f 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -37,6 +37,57 @@ const fn menu_button_optional(
+     }
+ }
+ 
++/// What can be done with the archive a folder is in, from inside it: nothing outside an archive.
++/// Opening it in the archive manager only when there is one.
++fn archive_actions(location: &Location, archive_manager: bool) -> Vec<Action> {
++    if !location
++        .path_opt()
++        .is_some_and(|path| crate::archive_browse::is_inside_archive(path))
++    {
++        return Vec::new();
++    }
++    let mut actions = vec![Action::ExtractAll];
++    if archive_manager {
++        actions.push(Action::OpenInArchiveManager);
++    }
++    actions
++}
++
++fn archive_action_label(action: Action) -> String {
++    match action {
++        Action::OpenInArchiveManager => fl!("open-in-archive-manager"),
++        _ => fl!("extract-all"),
++    }
++}
++
++/// Puts what can be done with the archive a folder is in after Open With in the File menu.
++fn with_archive_items(
++    mut items: Vec<menu::Item<Action, String>>,
++    tab_opt: Option<&Tab>,
++    archive_manager: bool,
++) -> Vec<menu::Item<Action, String>> {
++    let actions = tab_opt
++        .map(|tab| archive_actions(&tab.location, archive_manager))
++        .unwrap_or_default();
++    let index = items
++        .iter()
++        .position(|item| {
++            matches!(
++                item,
++                menu::Item::Button(_, _, Action::OpenWith)
++                    | menu::Item::ButtonDisabled(_, _, Action::OpenWith)
++            )
++        })
++        .map_or(items.len(), |index| index + 1);
++    items.splice(
++        index..index,
++        actions
++            .into_iter()
++            .map(|action| menu::Item::Button(archive_action_label(action), None, action)),
++    );
++    items
++}
++
+ /// A menu action dispatched to the tab the menu was opened on.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub struct TabAction(pub Action);
+@@ -55,6 +106,7 @@ pub fn context_menu(
+     modifiers: &Modifiers,
+     clipboard_paste_available: bool,
+     context_actions: &[ContextActionPreset],
++    archive_manager: bool,
+ ) -> Vec<menu::Tree<tab::Message>> {
+     let menu_item =
+         |label: String, action: Action| menu::Item::Button(label, None, TabAction(action));
+@@ -331,6 +383,12 @@ pub fn context_menu(
+                         children.push(menu_item(fl!("new-folder"), Action::NewFolder));
+                         children.push(menu_item(fl!("new-file"), Action::NewFile));
+                     }
++                    // Not in file dialogs, which cannot extract or open other apps
++                    if matches!(tab.mode, tab::Mode::App) {
++                        for action in archive_actions(&tab.location, archive_manager) {
++                            children.push(menu_item(archive_action_label(action), action));
++                        }
++                    }
+                     children.push(menu_item(fl!("open-in-terminal"), Action::OpenTerminal));
+                     children.push(menu::Item::Divider);
+                 }
+@@ -619,6 +677,7 @@ pub fn menu_bar<'a>(
+     modifiers: &Modifiers,
+     key_binds: &HashMap<KeyBind, Action>,
+     clipboard_paste_available: bool,
++    archive_manager: bool,
+ ) -> Element<'a, Message> {
+     let sort_options = tab_opt.map(Tab::sort_options);
+     let sort_item = |label, sort, dir| {
+@@ -674,7 +733,7 @@ pub fn menu_bar<'a>(
+             vec![
+                 (
+                     fl!("file"),
+-                    vec![
++                    with_archive_items(vec![
+                         menu::Item::Button(fl!("new-tab"), None, Action::TabNew),
+                         menu::Item::Button(fl!("new-window"), None, Action::WindowNew),
+                         menu_button_optional(fl!("new-folder"), Action::NewFolder, writable),
+@@ -718,7 +777,7 @@ pub fn menu_bar<'a>(
+                         menu::Item::Divider,
+                         menu::Item::Button(fl!("close-tab"), None, Action::TabClose),
+                         menu::Item::Button(fl!("quit"), None, Action::WindowClose),
+-                    ],
++                    ], tab_opt, archive_manager),
+                 ),
+                 (
+                     (fl!("edit")),
+@@ -894,3 +953,36 @@ pub fn location_context_menu(
+         .collect(),
+     )
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::path::PathBuf;
++
++    #[test]
++    fn archive_actions_only_inside_an_archive() {
++        let archive = Path::new("/tmp/data/t.zip");
++        let uri = crate::archive_browse::mount_uri(archive);
++        let root = PathBuf::from(format!(
++            "/run/user/1000/gvfs/archive:host={}",
++            uri.strip_prefix("archive://").unwrap()
++        ));
++        for path in [root.clone(), root.join("sub/folder")] {
++            let location = Location::Path(path);
++            assert_eq!(
++                archive_actions(&location, true),
++                [Action::ExtractAll, Action::OpenInArchiveManager]
++            );
++            // Without an archive manager, only extracting is offered
++            assert_eq!(archive_actions(&location, false), [Action::ExtractAll]);
++        }
++        for location in [
++            Location::Path(PathBuf::from("/tmp/data")),
++            Location::Path(archive.to_path_buf()),
++            Location::Trash,
++            Location::Recents,
++        ] {
++            assert!(archive_actions(&location, true).is_empty());
++        }
++    }
++}
+diff --git a/src/operation/words.rs b/src/operation/words.rs
+index 867f965..eaf12bc 100644
+--- a/src/operation/words.rs
++++ b/src/operation/words.rs
+@@ -121,7 +121,19 @@ pub fn file_failed(path: &Path, err: &(dyn Error + 'static)) -> String {
+     }
+     let reason = cause.downcast_ref::<io::Error>().map(io_reason);
+     #[cfg(feature = "gvfs")]
+-    let reason = reason.or_else(|| cause.downcast_ref::<glib::Error>().map(gio_reason));
++    let reason = reason.or_else(|| {
++        cause.downcast_ref::<glib::Error>().map(|err| {
++            // A read from a browsed archive that fails over to gio: the GVFS archive backend
++            // reports a file it cannot unpack, damaged or behind a password, as a plain failure
++            if err.matches(gio::IOErrorEnum::Failed)
++                && crate::archive_browse::is_inside_archive(path)
++            {
++                fl!("reason-archive")
++            } else {
++                gio_reason(err)
++            }
++        })
++    });
+     match reason {
+         Some(reason) => fl!("file-failed", name = shown_name(path), reason = reason),
+         None => cause.to_string(),
+@@ -214,6 +226,27 @@ mod tests {
+             "{text}"
+         );
+         assert!(!text.contains("failed to write"), "{text}");
++        // What the GVFS archive backend cannot unpack is named as such, only in an archive
++        #[cfg(feature = "gvfs")]
++        {
++            let archive = crate::archive_browse::mount_uri(Path::new("/tmp/t.zip"));
++            let in_archive = PathBuf::from(format!(
++                "/run/user/1000/gvfs/archive:host={}/film.mkv",
++                archive.strip_prefix("archive://").unwrap()
++            ));
++            let unpack =
++                glib::Error::new(gio::IOErrorEnum::Failed, "Passphrase required for this entry");
++            let text = file_failed(&in_archive, &unpack);
++            assert!(
++                text.contains("film.mkv") && text.contains(&fl!("reason-archive")),
++                "{text}"
++            );
++            let text = file_failed(Path::new("/a/film.mkv"), &unpack);
++            assert!(text.contains("Passphrase required for this entry"), "{text}");
++            // A write to the drive the file is copied to is not the archive's fault
++            let text = file_failed(&in_archive, &io::Error::from_raw_os_error(libc::EIO));
++            assert!(text.contains(&fl!("reason-io")), "{text}");
++        }
+         let own: Box<dyn Error> = "The copy differs".into();
+         assert_eq!(
+             file_failed(Path::new("/a/b"), own.as_ref()),
+diff --git a/src/tab.rs b/src/tab.rs
+index f74d577..f853a7c 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -4215,6 +4215,7 @@ impl Tab {
+         size: Size,
+         clipboard_paste_available: bool,
+         context_actions: &'a [ContextActionPreset],
++        archive_manager: bool,
+     ) -> Element<'a, Message> {
+         // Update cached size
+         self.size_opt.set(Some(size));
+@@ -4322,6 +4323,7 @@ impl Tab {
+                 modifiers,
+                 clipboard_paste_available,
+                 context_actions,
++                archive_manager,
+             )),
+         )
+         .item_width(cosmic::widget::menu::ItemWidth::Uniform(360))
+@@ -4703,6 +4705,7 @@ impl Tab {
+         modifiers: &'a Modifiers,
+         clipboard_paste_available: bool,
+         context_actions: &'a [ContextActionPreset],
++        archive_manager: bool,
+     ) -> Element<'a, Message> {
+         widget::responsive(move |size| {
+             widget::id_container(
+@@ -4712,6 +4715,7 @@ impl Tab {
+                     size,
+                     clipboard_paste_available,
+                     context_actions,
++                    archive_manager,
+                 ),
+                 Id::new(format!(
+                     "tab-{}-{}",
