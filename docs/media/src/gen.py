@@ -1103,26 +1103,22 @@ def theme_icon(name, key=None, col=None):
     g = f'<g fill="{fill.group(1)}">{inner}</g>' if fill else inner
     return f'<symbol id="i-{key}" viewBox="{vb}">{g}</symbol>'
 
-def folder_icon():
-    """COSMIC Files on the home folder in grid view, as the app lays it out: header with the sidebar
+FILES_SIDE = [("Recents", "document-open-recent-symbolic"), ("Home", "user-home-symbolic"),
+              ("Documents", "folder-documents-symbolic"), ("Downloads", "folder-download-symbolic"),
+              ("Music", "folder-music-symbolic"), ("Pictures", "folder-pictures-symbolic"),
+              ("Videos", "folder-videos-symbolic"), ("projects", "folder-development-symbolic"), None,
+              ("Trash", "user-trash-symbolic"), None, ("Networks", "network-workgroup-symbolic")]
+
+def files_window(W, H, crumbs, on=None):
+    """The COSMIC Files window on the wallpaper, as the app lays it out: header with the sidebar
     button, File / Edit / View / Sort, search and the window controls; the sidebar card with Recents,
-    the default favourites, a user-added `projects`, Trash and Networks; back / forward, the edit
-    button and the "Home" crumb; folders sorted by name. `projects` has a .directory file with
-    Icon=folder-development, so it shows the code folder icon in the grid and its symbolic in the
-    sidebar."""
-    W, H = 1000, 530
+    the default favourites, a user-added `projects`, Trash and Networks (`on` highlighted); back /
+    forward, the edit button and the crumbs of the path, the last one bold. Returns the body, the
+    symbols it uses and the top left of the location bar."""
     wx, wy, ww, wh = 16, 16, W - 32, H - 32
     BG = "#1b1b1b"
-    grid = [("Desktop", "user-desktop"), ("Documents", "folder-documents"), ("Downloads", "folder-download"),
-            ("Music", "folder-music"), ("Pictures", "folder-pictures"), ("projects", "folder-development"),
-            ("Videos", "folder-videos")]
-    side = [("Recents", "document-open-recent-symbolic"), ("Home", "user-home-symbolic"),
-            ("Documents", "folder-documents-symbolic"), ("Downloads", "folder-download-symbolic"),
-            ("Music", "folder-music-symbolic"), ("Pictures", "folder-pictures-symbolic"),
-            ("Videos", "folder-videos-symbolic"), ("projects", "folder-development-symbolic"), None,
-            ("Trash", "user-trash-symbolic"), None, ("Networks", "network-workgroup-symbolic")]
-    syms = "".join(theme_icon(n) for _, n in grid)
-    syms += "".join(theme_icon(n, n + "-t", TXT) for row in side if row for _, n in [row])
+    side = FILES_SIDE
+    syms = "".join(theme_icon(n, n + "-t", TXT) for row in side if row for _, n in [row])
     syms += theme_icon("user-home-symbolic", "home-on", ACC_TXT)
     syms += "".join(theme_icon(n, n + "-t", TXT) for n in ("go-previous-symbolic", "go-next-symbolic", "edit-symbolic", "system-search-symbolic"))
     b = shadow_rect(wx, wy, ww, wh, 12, BG)
@@ -1144,17 +1140,36 @@ def folder_icon():
     for row in side:
         if row is None:
             b += f'<rect x="{sx+16}" y="{y+5}" width="{sw-32}" height="1" fill="#ffffff" fill-opacity=".12"/>'; y += 11; continue
-        lab, n = row; on = lab == "Home"
-        if on: b += f'<rect x="{sx+8}" y="{y}" width="{sw-16}" height="32" rx="16" fill="#ffffff" fill-opacity=".08"/>'
-        b += icon("home-on" if on else n + "-t", sx + 24, y + 8, 16)
-        b += t(sx + 48, y + 21, lab, 14, ACC_TXT if on else TXT)
+        lab, n = row; hl = lab == on
+        if hl: b += f'<rect x="{sx+8}" y="{y}" width="{sw-16}" height="32" rx="16" fill="#ffffff" fill-opacity=".08"/>'
+        b += icon("home-on" if hl else n + "-t", sx + 24, y + 8, 16)
+        b += t(sx + 48, y + 21, lab, 14, ACC_TXT if hl else TXT)
         y += 40
-    # location bar: back, forward, edit, then the "Home" crumb, with the accent line under it
+    # location bar: back, forward, edit, then the crumbs, with the accent line under them
     lx = sx + sw + 24; ly = wy + 52
     b += icon("go-previous-symbolic-t", lx + 8, ly + 4, 16) + icon("go-next-symbolic-t", lx + 40, ly + 4, 16)
     b += icon("edit-symbolic-t", lx + 88, ly + 4, 16)
-    b += t(lx + 116, ly + 17, "Home", 14, ACC_TXT, 700)
+    x = lx + 116
+    for i, c in enumerate(crumbs):
+        last = i == len(crumbs) - 1
+        b += t(x, ly + 17, c, 14, ACC_TXT, 700 if last else 400)
+        if not last:
+            x += sum(4 if ch in "ijlt.1 " else 11 if ch in "mwDHMW" else 8 for ch in c) + 8  # about 14 px Inter
+            b += f'<path d="M{x:.0f} {ly+8}l4 4-4 4" fill="none" stroke="{TXT}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
+            x += 16
     b += f'<rect x="{lx}" y="{ly+28}" width="{wx+ww-24-lx}" height="1" fill="{ACC_TXT}" fill-opacity=".8"/>'
+    return b, syms, lx, ly
+
+def folder_icon():
+    """COSMIC Files on the home folder in grid view: folders sorted by name. `projects` has a .directory
+    file with Icon=folder-development, so it shows the code folder icon in the grid and its symbolic
+    in the sidebar."""
+    W, H = 1000, 530
+    grid = [("Desktop", "user-desktop"), ("Documents", "folder-documents"), ("Downloads", "folder-download"),
+            ("Music", "folder-music"), ("Pictures", "folder-pictures"), ("projects", "folder-development"),
+            ("Videos", "folder-videos")]
+    b, frame_syms, lx, ly = files_window(W, H, ["Home"], on="Home")
+    syms = "".join(theme_icon(n) for _, n in grid) + frame_syms
     # grid: 64 px icons in 129 px cells, name under the icon
     gx, gy = lx, ly + 44
     for i, (lab, n) in enumerate(grid):
@@ -1163,6 +1178,21 @@ def folder_icon():
         b += t(x + 64, yy + 88, lab, 14, TXT, anchor="middle")
     s = svg(W, H, b, (), wall=True, title="COSMIC Files on the home folder in grid view: Desktop, Documents, Downloads, Music, Pictures and Videos with their own icons, and projects with the code folder icon from its .directory file, also in the sidebar")
     return s.replace("<defs>", "<defs>" + syms, 1)
+
+def scene(kind, x, y, w, h, n):
+    """A simple landscape, w x h, for a photo or its thumbnail; n makes its clip id unique."""
+    sky, far, near, sun = {"sea": ("#8ecae6", "#219ebc", "#f2cc8f", .72), "hills": ("#f6bd60", "#84a59d", "#4d7c6f", .25),
+                           "alps": ("#a9c9e8", "#7086a8", "#3d5a80", .8), "dusk": ("#e76f51", "#6d597a", "#355070", .5),
+                           "field": ("#bde0fe", "#a7c957", "#6a994e", .3)}[kind]
+    g = f'<clipPath id="ph{n}"><rect width="{w}" height="{h}"/></clipPath><g clip-path="url(#ph{n})"><rect width="{w}" height="{h}" fill="{sky}"/>'
+    g += f'<circle cx="{w*sun:.0f}" cy="{h*.28:.0f}" r="{min(w,h)*.1:.0f}" fill="#fff4d6"/>'
+    if kind == "sea":
+        g += f'<rect y="{h*.5:.0f}" width="{w}" height="{h*.5:.0f}" fill="{far}"/><path d="M0 {h*.8:.0f}Q{w*.35:.0f} {h*.68:.0f} {w} {h*.86:.0f}V{h}H0z" fill="{near}"/>'
+    elif kind == "alps":
+        g += f'<path d="M0 {h*.75:.0f}L{w*.22:.0f} {h*.35:.0f}L{w*.4:.0f} {h*.6:.0f}L{w*.62:.0f} {h*.22:.0f}L{w} {h*.7:.0f}V{h}H0z" fill="{far}"/><path d="M{w*.62:.0f} {h*.22:.0f}L{w*.53:.0f} {h*.37:.0f}L{w*.6:.0f} {h*.34:.0f}L{w*.66:.0f} {h*.4:.0f}L{w*.72:.0f} {h*.35:.0f}z" fill="#fff"/><path d="M0 {h*.82:.0f}Q{w*.5:.0f} {h*.66:.0f} {w} {h*.84:.0f}V{h}H0z" fill="{near}"/>'
+    else:
+        g += f'<path d="M0 {h*.6:.0f}Q{w*.3:.0f} {h*.42:.0f} {w*.6:.0f} {h*.58:.0f}T{w} {h*.52:.0f}V{h}H0z" fill="{far}"/><path d="M0 {h*.8:.0f}Q{w*.45:.0f} {h*.62:.0f} {w} {h*.82:.0f}V{h}H0z" fill="{near}"/>'
+    return f'<g transform="translate({x},{y})">{g}</g></g>'
 
 def photo_preview():
     """The preview of COSMIC Files in a folder of photos: the header and location bar stay, the selected
@@ -1176,20 +1206,6 @@ def photo_preview():
     b += "".join(t(x, 72, s, 14, ACC_TXT, w) for x, s, w in ((56, "Home", 400), (120, "Pictures", 400), (201, "Summer", 700)))
     b += "".join(f'<path d="M{x} 63l4 4-4 4" stroke="{TXT}" {arrow}/>' for x in (104, 186))
     b += f'<path d="M20 84h{W-40}" stroke="{ACC_TXT}" stroke-opacity=".8"/>'
-    def scene(kind, x, y, w, h, n):
-        """A simple landscape, w x h."""
-        sky, far, near, sun = {"sea": ("#8ecae6", "#219ebc", "#f2cc8f", .72), "hills": ("#f6bd60", "#84a59d", "#4d7c6f", .25),
-                               "alps": ("#a9c9e8", "#7086a8", "#3d5a80", .8), "dusk": ("#e76f51", "#6d597a", "#355070", .5),
-                               "field": ("#bde0fe", "#a7c957", "#6a994e", .3)}[kind]
-        g = f'<clipPath id="ph{n}"><rect width="{w}" height="{h}"/></clipPath><g clip-path="url(#ph{n})"><rect width="{w}" height="{h}" fill="{sky}"/>'
-        g += f'<circle cx="{w*sun:.0f}" cy="{h*.28:.0f}" r="{min(w,h)*.1:.0f}" fill="#fff4d6"/>'
-        if kind == "sea":
-            g += f'<rect y="{h*.5:.0f}" width="{w}" height="{h*.5:.0f}" fill="{far}"/><path d="M0 {h*.8:.0f}Q{w*.35:.0f} {h*.68:.0f} {w} {h*.86:.0f}V{h}H0z" fill="{near}"/>'
-        elif kind == "alps":
-            g += f'<path d="M0 {h*.75:.0f}L{w*.22:.0f} {h*.35:.0f}L{w*.4:.0f} {h*.6:.0f}L{w*.62:.0f} {h*.22:.0f}L{w} {h*.7:.0f}V{h}H0z" fill="{far}"/><path d="M{w*.62:.0f} {h*.22:.0f}L{w*.53:.0f} {h*.37:.0f}L{w*.6:.0f} {h*.34:.0f}L{w*.66:.0f} {h*.4:.0f}L{w*.72:.0f} {h*.35:.0f}z" fill="#fff"/><path d="M0 {h*.82:.0f}Q{w*.5:.0f} {h*.66:.0f} {w} {h*.84:.0f}V{h}H0z" fill="{near}"/>'
-        else:
-            g += f'<path d="M0 {h*.6:.0f}Q{w*.3:.0f} {h*.42:.0f} {w*.6:.0f} {h*.58:.0f}T{w} {h*.52:.0f}V{h}H0z" fill="{far}"/><path d="M0 {h*.8:.0f}Q{w*.45:.0f} {h*.62:.0f} {w} {h*.82:.0f}V{h}H0z" fill="{near}"/>'
-        return f'<g transform="translate({x},{y})">{g}</g></g>'
     def check(x, y, col=ACC_TXT, tick="#10202e"):
         return f'<circle cx="{x}" cy="{y}" r="8" fill="{col}"/><path d="M{x-3.5} {y}l2.5 2.500 4.500-5" stroke="{tick}" {arrow}/>'
     # name, mark, place in the folder, close
@@ -1214,6 +1230,60 @@ def photo_preview():
         b += f'<rect x="{x}" y="588" width="{w}" height="32" rx="16" fill="#454545"/>' + t(x + w / 2, 609, s, 14, TXT, 500, anchor="middle")
     b += t(488, 609, "Clear marks", 14, ACC_TXT, 500)
     return svg(W, H, b, (), title="The preview in COSMIC Files: a large photo, its neighbours in a strip below with the current one highlighted and two marked, and a bar to show, copy or move the 12 marked files")
+
+def archive_browse():
+    """COSMIC Files inside a zip in list view: the zip is a crumb like a folder, its folder and pictures
+    with thumbnails, and the right-click menu of the empty space as the app builds it inside an archive:
+    Extract all and Open in archive manager on top, Paste off, as nothing can be written there."""
+    W, H = 1100, 640
+    LINE = 'stroke="#ffffff" stroke-opacity=".1"'
+    b, syms, lx, ly = files_window(W, H, ["Home", "Downloads", "Fotobuch 2022.zip", "Fotos"])
+    rx = W - 16 - 24  # right end of the list
+    xm, xs = lx + 470, rx - 12  # Modified, Size (right aligned)
+    hy = ly + 62
+    b += t(lx + 12, hy, "Name", 13.5, TXT, 600) + t(xm, hy, "Modified", 13.5, TXT, 600) + t(xs, hy, "Size", 13.5, TXT, 600, "end")
+    b += f'<path d="M{lx+56} {hy-8}l4 4 4-4" fill="none" stroke="{TXT}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>'
+    rows = [("Edited", None, "14 Aug 2022 18:40", "9 items"),
+            ("IMG_2041.jpg", ("sea", 0), "02 Aug 2022 10:12", "4.1 MB"),
+            ("IMG_2042.jpg", ("alps", 0), "02 Aug 2022 10:15", "3.8 MB"),
+            ("IMG_2057.jpg", ("hills", 0), "05 Aug 2022 16:03", "4.4 MB"),
+            ("IMG_2063.jpg", ("hills", 1), "05 Aug 2022 18:27", "3.6 MB"),
+            ("IMG_2078.jpg", ("field", 0), "09 Aug 2022 11:50", "4.0 MB"),
+            ("IMG_2090.jpg", ("dusk", 0), "11 Aug 2022 20:31", "2.9 MB")]
+    y = hy + 14
+    for i, (name, thumb, mod, size) in enumerate(rows):
+        b += f'<path d="M{lx} {y}h{rx-lx}" {LINE}/>'
+        if thumb is None: b += icon("folder", lx + 8, y + 6, 32)
+        else:
+            kind, tall = thumb
+            b += scene(kind, lx + 14, y + 6, 20, 32, i) if tall else scene(kind, lx + 8, y + 10, 32, 24, i)
+        b += t(lx + 52, y + 27, name, 14) + t(xm, y + 27, mod, 14, MUTED) + t(xs, y + 27, size, 14, MUTED, anchor="end")
+        y += 44
+    # right click on the empty space below the list; the menu opens upwards, as it would not fit below
+    px, py = lx + 222, H - 64
+    mw, rh = 248, 32
+    menu = [("Extract all", ""), ("Open in archive manager", ""), ("Open in terminal", ""), None,
+            ("Select all", ""), ("Paste", "off"), None, ("Grid view", ""), ("List view", "tick"), None,
+            ("Sort by name", "sort"), ("Sort by modified", ""), ("Sort by size", "")]
+    mh = 12 + sum(13 if r is None else rh for r in menu)
+    mx, my = px, py - mh
+    b += shadow_rect(mx, my, mw, mh, 12, "#262626")
+    cy = my + 6
+    st = f'fill="none" stroke="{TXT}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"'
+    for r in menu:
+        if r is None:
+            b += f'<rect x="{mx+12}" y="{cy+6}" width="{mw-24}" height="1" fill="#ffffff" fill-opacity=".1"/>'; cy += 13; continue
+        lab, kind = r
+        if lab == "Extract all": b += f'<rect x="{mx+6}" y="{cy}" width="{mw-12}" height="{rh}" rx="8" fill="#ffffff" fill-opacity=".09"/>'
+        # entries of a group with a mark keep room for it, so their labels line up
+        tx = mx + 40 if lab.startswith(("Grid", "List", "Sort")) else mx + 18
+        if kind == "tick": b += f'<path d="M{mx+17} {cy+16}l4 4 7-8" {st}/>'
+        if kind == "sort": b += f'<path d="M{mx+18} {cy+11}h10M{mx+18} {cy+16}h7M{mx+18} {cy+21}h4" {st}/>'
+        b += t(tx, cy + rh / 2 + 5, lab, 14, TXT, op=.4 if kind == "off" else None)
+        cy += rh
+    b += f'<path d="M{px} {py}l0 17 4.5-4.2 3 6.6 2.6-1.2-3-6.4 6-.4z" fill="#fff" stroke="#111" stroke-width="1.2" stroke-linejoin="round"/>'
+    s = svg(W, H, b, ("folder",), wall=True, title="COSMIC Files inside the zip file Fotobuch 2022.zip in list view: the path bar shows the zip like a folder, the list shows a folder and six photos with thumbnails, dates and sizes, and the right-click menu offers Extract all and Open in archive manager, with Paste turned off because archives are read-only")
+    return s.replace("<defs>", "<defs>" + syms, 1)
 
 def transfers():
     W, H = 1000, 560
@@ -1296,3 +1366,4 @@ write("text-editor-slash.svg", slash()); write("text-editor-markdown.svg", mdedi
 write("text-editor-hero.svg", editor_hero()); write("taskbar-vertical.svg", vertical())
 write("text-editor-find.svg", find()); write("text-editor-find-all.svg", find_all()); write("text-editor-find-in-files.svg", find_files())
 write("files-folder-icon.svg", folder_icon()); write("files-transfers.svg", transfers()); write("files-photos.svg", photo_preview()); write("files-dialogs.svg", transfer_dialogs())
+write("files-archive.svg", archive_browse())

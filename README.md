@@ -82,6 +82,8 @@ move them together.
 
 **Zip and tar like folders.** Double-click a zip or tar to look inside without extracting, open single files, or copy them out.
 
+[![COSMIC Files inside a zip file in list view: the path bar shows the zip like a folder, the list shows a folder and photos with thumbnails, and the right-click menu offers Extract all and Open in archive manager, with Paste turned off](docs/media/files-archive.svg)](files-tabs/README.md#archives)
+
 **7z, RAR and ISO.** Create 7z archives with a password, test them for errors, and open 7z, RAR and ISO files.
 Needs the `7zip` package.
 

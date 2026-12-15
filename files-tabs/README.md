@@ -91,6 +91,8 @@ A double click on a zip or tar file (also `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.ta
 folder in the same tab, as in Windows Explorer. The path bar shows it as `Downloads › Photos.zip › Folder`
 and Back leaves it again. If opening takes a moment, the tab says so with a moving bar.
 
+![COSMIC Files inside a zip file in list view: the path bar shows the zip like a folder, the list shows a folder and photos with thumbnails, and the right-click menu offers Extract all and Open in archive manager, with Paste turned off](../docs/media/files-archive.svg)
+
 - **Read-only.** Nothing can be written into an archive: rename, delete, paste and new folder are off, and
   dragging files out copies them. Files says so when something tries.
 - **Opening a file** inside opens a temporary copy, so the app can work normally. Changes stay in that copy,
