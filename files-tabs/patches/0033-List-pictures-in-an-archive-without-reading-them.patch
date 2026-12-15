@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 15 Dec 2026 14:17:25 +0100
+Subject: [PATCH 33/33] List pictures in an archive without reading them
+
+When a folder on a GVFS mount loads, the size of every picture is read
+before the list shows. Inside an archive that unpacks the start of each
+picture, about 11 s for a folder of 170 photos on a hard disk. Skip it
+there: thumbnails read the size when they are made.
+
+diff --git a/src/item/mod.rs b/src/item/mod.rs
+index 48a61cd..137d440 100644
+--- a/src/item/mod.rs
++++ b/src/item/mod.rs
+@@ -335,9 +335,13 @@ pub fn item_from_gvfs_info(path: PathBuf, file_info: gio::FileInfo, sizes: IconS
+             is_dir,
+         },
+         hidden,
+-        image_dimensions: (!remote && mime.type_() == mime::IMAGE)
+-            .then(|| image::image_dimensions(&path).ok())
+-            .flatten(),
++        // Inside an archive, reading the size unpacks the start of every picture before the
++        // folder shows, seconds for a folder of pictures. Thumbnails read it when they are made.
++        image_dimensions: (!remote
++            && mime.type_() == mime::IMAGE
++            && !crate::archive_browse::is_inside_archive(&path))
++        .then(|| image::image_dimensions(&path).ok())
++        .flatten(),
+         location_opt: Some(Location::Path(path)),
+         mime,
+         icon_handle_grid,
+@@ -905,3 +909,33 @@ pub enum SearchItem {
+     Path(PathBuf, String, fs::Metadata),
+     Trash(TrashItem, TrashItemSize),
+ }
++
++#[cfg(all(test, feature = "gvfs"))]
++mod archive_tests {
++    use super::*;
++
++    fn picture_item(dir: &Path) -> Item {
++        std::fs::create_dir_all(dir).unwrap();
++        let path = dir.join("picture.png");
++        image::RgbImage::new(3, 2).save(&path).unwrap();
++        let info = gio::FileInfo::new();
++        info.set_file_type(gio::FileType::Regular);
++        info.set_name(Path::new("picture.png"));
++        info.set_display_name("picture.png");
++        info.set_size(1);
++        item_from_gvfs_info(path, info, IconSizes::default())
++    }
++
++    #[test]
++    fn a_picture_in_an_archive_is_listed_without_reading_it() {
++        let temp = tempfile::tempdir().unwrap();
++        let outside = picture_item(&temp.path().join("gvfs/smb-share:server=nas"));
++        assert_eq!(outside.image_dimensions, Some((3, 2)));
++        let inside = picture_item(
++            &temp
++                .path()
++                .join("gvfs/archive:host=file%253A%252F%252F%252Ftmp%252Fa.zip/sub"),
++        );
++        assert_eq!(inside.image_dimensions, None);
++    }
++}

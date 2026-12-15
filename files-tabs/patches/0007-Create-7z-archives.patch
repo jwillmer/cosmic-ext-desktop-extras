@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:03:40 +0100
-Subject: [PATCH 07/32] Create 7z archives
+Subject: [PATCH 07/33] Create 7z archives
 
 With compression level, password, hidden file names and split size. The archive is made in a hidden
 folder and moved when it is complete, so no existing file is changed and no partial one is left.

@@ -211,6 +211,8 @@ support seeking"), so 7z, RAR and ISO are not browsed.
   last check: a Move out of an archive becomes a Copy, any write into one is refused with a toast.
 - Opening a file inside copies it to `~/.cache/cosmic-files-tabs/archive-open/<archive>-<hash>/` off the UI
   thread and opens the copy. Programs and desktop files are not started from there.
+- Listing a folder inside an archive reads nothing from the files: upstream reads the size of every picture on a
+  GVFS mount while scanning (`item_from_gvfs_info`), which unpacks each one; that is skipped inside archives.
 - Pictures (`image/*`) open from the FUSE path instead, so a viewer finds the siblings. The archive stays
   mounted while the app runs: its program name is looked up in `/proc/*/comm` every 20 s, after a grace of
   60 s for the start. When its window closes, Files waits in the background for such apps before it

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Tue, 15 Dec 2026 02:23:35 +0100
-Subject: [PATCH 24/32] Browse zip and tar archives like folders
+Subject: [PATCH 24/33] Browse zip and tar archives like folders
 
 Double-clicking a single zip or tar archive now mounts it read-only with
 the GVFS archive backend and opens it in the same tab, like a folder. Back

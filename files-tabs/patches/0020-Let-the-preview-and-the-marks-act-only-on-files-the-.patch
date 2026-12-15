@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Mon, 14 Dec 2026 13:11:22 +0100
-Subject: [PATCH 20/32] Let the preview and the marks act only on files the
+Subject: [PATCH 20/33] Let the preview and the marks act only on files the
  user sees
 
 Hidden files cannot be selected while only marked files are shown, and the preview acts on the picture

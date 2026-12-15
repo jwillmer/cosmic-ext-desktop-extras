@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:11:55 +0100
-Subject: [PATCH 08/32] Handle RAR volumes, folders in selections and wrong
+Subject: [PATCH 08/33] Handle RAR volumes, folders in selections and wrong
  archive passwords
 
 Later RAR volumes are read with the first one. Items from different folders keep their folders in a
