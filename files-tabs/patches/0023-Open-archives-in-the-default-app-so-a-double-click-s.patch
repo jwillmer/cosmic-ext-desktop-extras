@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 15 Dec 2026 02:00:18 +0100
+Subject: [PATCH 23/23] Open archives in the default app, so a double click
+ shows what is inside
+
+Files opened its extract dialog for every archive and never asked the default
+app. Now an archive opens in the app picked for its type, such as an archive
+manager that can show the content and extract single files. Without a default
+app the extract dialog opens as before. Extract stays in the context menu.
+
+diff --git a/src/app.rs b/src/app.rs
+index e8c5f74..47f5ca7 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -859,8 +859,12 @@ impl App {
+                 path.as_ref().to_owned(),
+             )
+         }) {
++            // An archive opens in the user's default app for it, such as an archive
++            // manager that can show what is inside. Without one, the extract dialog opens.
+             if all_archives
+-                && (!crate::archive::is_supported(&mime) || crate::sevenzip::is_disk_image(&mime))
++                && (!crate::archive::is_supported(&mime)
++                    || crate::sevenzip::is_disk_image(&mime)
++                    || self.has_default_app(&mime))
+             {
+                 all_archives = false;
+             }
+@@ -993,6 +997,14 @@ impl App {
+         }
+     }
+ 
++    /// Whether the user picked a default app for this type, other than Files itself.
++    fn has_default_app(&self, mime: &Mime) -> bool {
++        self.mime_app_cache
++            .get(mime)
++            .first()
++            .is_some_and(|app| app.is_default(mime) && app.id != Self::APP_ID)
++    }
++
+     fn launch_from_mime_cache<P>(&self, mime: &Mime, paths: &[P]) -> bool
+     where
+         P: std::fmt::Debug + AsRef<Path> + AsRef<std::ffi::OsStr>,

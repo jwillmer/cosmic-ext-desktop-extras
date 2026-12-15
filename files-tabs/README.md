@@ -87,6 +87,10 @@ or move them all together. Marks are gone when you close the tab.
 
 ## Archives
 
+A double click opens an archive in the default app for its type, such as Archive Manager, so you can
+look inside and open or extract single files. Without a default app it opens the extract dialog, as
+stock Files always does. **Extract** and **Extract To...** stay in the right-click menu.
+
 With 7-Zip installed (`sudo apt install 7zip`, for compressed RAR files also `7zip-rar`), the right-click
 menu can do more:
 

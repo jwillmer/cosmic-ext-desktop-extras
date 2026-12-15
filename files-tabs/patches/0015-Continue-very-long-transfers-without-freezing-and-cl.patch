@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sun, 13 Dec 2026 00:54:35 +0100
-Subject: [PATCH 15/22] Continue very long transfers without freezing, and
+Subject: [PATCH 15/23] Continue very long transfers without freezing, and
  clean up after continued moves
 
 - Read the log of a continued transfer where it runs, not in the window.

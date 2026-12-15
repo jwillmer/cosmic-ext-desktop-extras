@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 16:55:21 +0100
-Subject: [PATCH 04/22] Continue interrupted transfers, check copies and manage
+Subject: [PATCH 04/23] Continue interrupted transfers, check copies and manage
  the queue
 
 Copies and moves keep a journal and continue after a crash or reboot with the files that are

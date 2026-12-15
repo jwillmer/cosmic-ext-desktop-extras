@@ -195,6 +195,10 @@ any number of files and operations:
 
 ## Archives
 
+`App::open_file` sends archives to the extract dialog only when no default app is set for their type
+(`has_default_app`: the first app in the MIME cache is marked default and is not Files itself). COSMIC
+ships `cosmic-mimeapps.list` with Archive Manager as the default for zip, so a double click opens it there.
+
 `src/sevenzip.rs` runs `7z` or `7zz` from `PATH` for 7z, RAR and ISO files, for testing, and for
 creating 7z files. Zip and tar keep the built-in code.
 
