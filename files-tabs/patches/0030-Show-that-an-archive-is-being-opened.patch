@@ -1,0 +1,237 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 15 Dec 2026 09:49:29 +0100
+Subject: [PATCH 30/30] Show that an archive is being opened
+
+Mounting an archive can take seconds the first time or for a large
+tar.gz. After 0.2 s the tab shows "Opening <name>..." with a moving
+bar until the archive is there or fails to open.
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index ecfe68e..6d14584 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -3,6 +3,7 @@ empty-folder = Leerer Ordner
+ empty-folder-hidden = Leerer Ordner (hat versteckte Elemente)
+ no-results = Keine Ergebnisse gefunden
+ loading-folder = Ordner wird geladen ...
++opening-archive = "{$name}" wird geöffnet ...
+ unreadable-folder = Dieser Ordner kann nicht gelesen werden
+ filesystem = Dateisystem
+ home = Benutzerordner
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 20d04ad..23c56b5 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -5,6 +5,7 @@ empty-folder = Empty folder
+ empty-folder-hidden = Empty folder (has hidden items)
+ no-results = No results found
+ loading-folder = Loading folder...
++opening-archive = Opening "{$name}"...
+ unreadable-folder = This folder cannot be read
+ filesystem = Filesystem
+ home = Home
+diff --git a/src/app.rs b/src/app.rs
+index 660301a..b71f5b8 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -901,11 +901,20 @@ impl App {
+     /// Mounts an archive for browsing, then shows it in the tab: back at `return_to` when going
+     /// back into an archive that was unmounted since, else at its root.
+     fn mount_archive(
+-        &self,
++        &mut self,
+         archive: PathBuf,
+         entity_opt: Option<Entity>,
+         return_to: Option<tab::ArchiveReturn>,
+     ) -> Task<Message> {
++        // A first mount can take seconds: the tab shows that it is opening the archive
++        let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
++        if let Some(tab) = self.tab_model.data_mut::<Tab>(entity) {
++            tab.set_opening_archive(
++                archive
++                    .file_name()
++                    .map(|name| name.to_string_lossy().into_owned()),
++            );
++        }
+         Self::mount_archive_root(archive.clone()).map(move |result| {
+             cosmic::action::app(Message::ArchiveMounted(
+                 entity_opt,
+@@ -3848,7 +3857,12 @@ impl Application for App {
+                 config_set!(app_theme, app_theme);
+                 return self.update_config();
+             }
+-            Message::ArchiveMounted(entity_opt, archive, return_to, result) => match result {
++            Message::ArchiveMounted(entity_opt, archive, return_to, result) => {
++                let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
++                if let Some(tab) = self.tab_model.data_mut::<Tab>(entity) {
++                    tab.set_opening_archive(None);
++                }
++                match result {
+                 Ok((root, mounted_here)) => {
+                     if mounted_here {
+                         self.archive_mounts.insert(root.clone());
+@@ -3897,7 +3911,8 @@ impl Application for App {
+                     }
+                     return Task::batch([toast, self.open_file_in_app(&[archive])]);
+                 }
+-            },
++                }
++            }
+             Message::ArchiveMountedForOperation(operation, archive_path, result) => match result {
+                 Ok((root, mounted_here)) => {
+                     if mounted_here {
+diff --git a/src/tab.rs b/src/tab.rs
+index f853a7c..738c6b2 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -387,6 +387,8 @@ pub enum Message {
+     AutoScroll(Option<f32>),
+     /// The folder takes a moment to read
+     StillLoading,
++    /// The archive takes a moment to mount
++    StillOpeningArchive,
+     Click(Option<usize>),
+     DoubleClick(Option<usize>),
+     ClickRelease(Option<usize>),
+@@ -578,6 +580,8 @@ pub struct Tab {
+     pub config: TabConfig,
+     /// Show that the folder is being read
+     is_loading: bool,
++    /// Name of an archive being mounted to show it in this tab, and whether that is shown already
++    opening_archive: Option<(String, bool)>,
+     /// Mostly pictures or videos when the folder was opened
+     pub(crate) is_photos: bool,
+     pub thumb_config: ThumbCfg,
+@@ -691,6 +695,7 @@ impl Tab {
+             history,
+             config,
+             is_loading: false,
++            opening_archive: None,
+             is_photos: false,
+             thumb_config,
+             sort_name,
+@@ -1282,6 +1287,7 @@ impl Tab {
+         self.edit_location = None;
+         self.items_opt = None;
+         self.is_loading = false;
++        self.opening_archive = None;
+         self.is_photos &= is_same_folder;
+         self.gallery = false;
+         self.marks.leave_folder();
+@@ -1574,6 +1580,11 @@ impl Tab {
+                 }
+             }
+             Message::StillLoading => self.is_loading = self.items_opt.is_none(),
++            Message::StillOpeningArchive => {
++                if let Some((_, shown)) = &mut self.opening_archive {
++                    *shown = true;
++                }
++            }
+             Message::ContextAction(action) => {
+                 commands.push(Command::Action(action));
+             }
+@@ -3375,12 +3386,26 @@ impl Tab {
+         })
+     }
+ 
++    /// Starts or ends showing that an archive is being opened in this tab.
++    pub fn set_opening_archive(&mut self, name: Option<String>) {
++        self.opening_archive = name.map(|name| (name, false));
++    }
++
++    fn is_opening_archive(&self) -> bool {
++        self.opening_archive.as_ref().is_some_and(|(_, shown)| *shown)
++    }
++
+     /// In place of the files while the folder is being read: nothing at first, so that fast folders do
+     /// not flicker, then a moving bar.
+     fn loading_view(&self) -> Element<'_, Message> {
+-        let content = if self.is_loading {
++        let opening = self.opening_archive.as_ref().filter(|(_, shown)| *shown);
++        let content = if self.is_loading || opening.is_some() {
++            let text = match opening {
++                Some((name, _)) => fl!("opening-archive", name = name.as_str()),
++                None => fl!("loading-folder"),
++            };
+             widget::column::with_children([
+-                widget::text::body(fl!("loading-folder")).into(),
++                widget::text::body(text).into(),
+                 widget::progress_bar::indeterminate_linear()
+                     .width(Length::Fixed(240.0))
+                     .into(),
+@@ -3535,7 +3560,9 @@ impl Tab {
+         let mut drag_s_i = 0;
+ 
+         let mut column = widget::column::with_capacity(2);
+-        if self.items_opt.is_none() && !matches!(self.mode, Mode::Desktop) {
++        if (self.items_opt.is_none() || self.is_opening_archive())
++            && !matches!(self.mode, Mode::Desktop)
++        {
+             return (None, self.loading_view(), false);
+         }
+         if let Some(items) = self.column_sort() {
+@@ -3851,7 +3878,9 @@ impl Tab {
+         };
+ 
+         let mut drag_items = Vec::new();
+-        if self.items_opt.is_none() && !matches!(self.mode, Mode::Desktop) {
++        if (self.items_opt.is_none() || self.is_opening_archive())
++            && !matches!(self.mode, Mode::Desktop)
++        {
+             return (None, self.loading_view(), false);
+         }
+         if let Some(items) = self.column_sort() {
+@@ -4732,6 +4761,19 @@ impl Tab {
+         let jobs = self.thumb_config.jobs.get() as usize;
+         let mut subscriptions = Vec::with_capacity(jobs + 3);
+ 
++        if let Some((name, false)) = &self.opening_archive {
++            subscriptions.push(Subscription::run_with(name.clone(), |_| {
++                stream::channel(
++                    1,
++                    |mut output: futures::channel::mpsc::Sender<_>| async move {
++                        tokio::time::sleep(LOADING_DELAY).await;
++                        let _ = output.send(Message::StillOpeningArchive).await;
++                        std::future::pending().await
++                    },
++                )
++            }));
++        }
++
+         if self.items_opt.is_none() && !self.is_loading {
+             subscriptions.push(Subscription::run_with(self.location.clone(), |_| {
+                 stream::channel(
+@@ -5688,6 +5730,32 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn an_archive_shows_that_it_opens_only_after_a_moment_and_until_it_is_there() -> io::Result<()> {
++        let fs = simple_fs(NUM_FILES, 0, NUM_DIRS, 0, NAME_LEN)?;
++        let path = fs.path();
++        let mut tab = Tab::new(
++            Location::Path(path.into()),
++            TabConfig::default(),
++            ThumbCfg::default(),
++            None,
++            widget::Id::unique(),
++            None,
++        );
++        tab.set_opening_archive(Some("photos.zip".into()));
++        assert!(!tab.is_opening_archive(), "fast archives do not flicker");
++        tab.update(Message::StillOpeningArchive, Modifiers::empty());
++        assert!(tab.is_opening_archive());
++        tab.set_opening_archive(None);
++        assert!(!tab.is_opening_archive());
++        // Going elsewhere while it mounts ends it too, and a late timer does not bring it back
++        tab.set_opening_archive(Some("photos.zip".into()));
++        tab.change_location(&Location::Path(path.join("other")), None);
++        tab.update(Message::StillOpeningArchive, Modifiers::empty());
++        assert!(!tab.is_opening_archive());
++        Ok(())
++    }
++
+     #[cfg(unix)]
+     #[test]
+     fn a_folder_that_cannot_be_read_is_not_called_empty() -> io::Result<()> {

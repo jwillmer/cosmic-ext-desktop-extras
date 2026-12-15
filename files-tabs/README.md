@@ -89,7 +89,7 @@ or move them all together. Marks are gone when you close the tab.
 
 A double click on a zip or tar file (also `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`) opens it like a
 folder in the same tab, as in Windows Explorer. The path bar shows it as `Downloads › Photos.zip › Folder`
-and Back leaves it again.
+and Back leaves it again. If opening takes a moment, the tab says so with a moving bar.
 
 - **Read-only.** Nothing can be written into an archive: rename, delete, paste and new folder are off, and
   dragging files out copies them. Files says so when something tries.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Tue, 15 Dec 2026 09:14:07 +0100
-Subject: [PATCH 29/29] Keep an archive available for pasting after leaving it
+Subject: [PATCH 29/30] Keep an archive available for pasting after leaving it
 
 Files copied from a browsed archive could not be pasted once the archive
 was left, because leaving it unmounted it. An archive now stays mounted

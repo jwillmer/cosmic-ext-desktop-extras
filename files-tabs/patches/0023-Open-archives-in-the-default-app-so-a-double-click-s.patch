@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Tue, 15 Dec 2026 02:00:18 +0100
-Subject: [PATCH 23/29] Open archives in the default app, so a double click
+Subject: [PATCH 23/30] Open archives in the default app, so a double click
  shows what is inside
 
 Files opened its extract dialog for every archive and never asked the default
