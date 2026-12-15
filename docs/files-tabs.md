@@ -211,6 +211,11 @@ support seeking"), so 7z, RAR and ISO are not browsed.
   last check: a Move out of an archive becomes a Copy, any write into one is refused with a toast.
 - Opening a file inside copies it to `~/.cache/cosmic-files-tabs/archive-open/<archive>-<hash>/` off the UI
   thread and opens the copy. Programs and desktop files are not started from there.
+- Pictures (`image/*`) open from the FUSE path instead, so a viewer finds the siblings. The archive stays
+  mounted while the app runs: its program name is looked up in `/proc/*/comm` every 20 s, after a grace of
+  60 s for the start. When its window closes, Files waits in the background for such apps before it
+  unmounts and exits. Apps started through `flatpak` or a script, or by `xdg-open`, cannot be told: their
+  archive stays mounted until Files closes.
 - GVFS on damaged and password zips: garbage or a zip damaged in the middle fails to mount (toast with an
   Archive Manager button); a password zip or a truncated one mounts, but reads fail with EIO, shown as "could
   not be read from the archive".

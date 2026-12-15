@@ -94,7 +94,8 @@ and Back leaves it again. If opening takes a moment, the tab says so with a movi
 - **Read-only.** Nothing can be written into an archive: rename, delete, paste and new folder are off, and
   dragging files out copies them. Files says so when something tries.
 - **Opening a file** inside opens a temporary copy, so the app can work normally. Changes stay in that copy,
-  not in the archive. Copies older than a day are removed when Files starts.
+  not in the archive. Copies older than a day are removed when Files starts. Pictures open straight from
+  the archive instead, so the picture viewer can go to the others next to them.
 - **Extract all** and **Open in archive manager** are in the File menu and on a right click inside.
 - A program inside an archive is not started from there; extract it first.
 - A damaged archive shows a message with a button for Archive Manager. A password-protected zip opens, but

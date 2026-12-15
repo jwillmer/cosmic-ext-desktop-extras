@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Mon, 14 Dec 2026 12:47:06 +0100
-Subject: [PATCH 18/31] Mark files while browsing, and show, copy or move the
+Subject: [PATCH 18/32] Mark files while browsing, and show, copy or move the
  marked ones
 
 

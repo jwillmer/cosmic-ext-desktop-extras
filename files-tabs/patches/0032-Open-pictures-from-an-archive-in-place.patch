@@ -1,0 +1,525 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 15 Dec 2026 12:13:49 +0100
+Subject: [PATCH 32/32] Open pictures from an archive in place
+
+A picture opened from a browsed archive opened as a single copy, so the
+viewer saw no other pictures to go to. Pictures now open from the
+archive itself. The archive stays mounted while the app showing them
+runs, also after leaving it in Files. Other files still open as copies.
+
+diff --git a/src/app.rs b/src/app.rs
+index b71f5b8..1e4fbe8 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -464,6 +464,7 @@ pub enum Message {
+     PendingPauseAll(bool),
+     QueueMove(u64, QueueMove),
+     QueueTick,
++    ArchiveViewersTick,
+     ParallelTransfers(bool),
+     VerifyTransfers(bool),
+     OperationRetry(u64),
+@@ -796,6 +797,15 @@ impl Window {
+ }
+ 
+ // The [`App`] stores application-specific state.
++/// An app started to show files from a browsed archive in place.
++struct ArchiveViewer {
++    /// FUSE directory of the archive
++    root: PathBuf,
++    /// Process name of the app, None when it cannot be told
++    process: Option<Vec<u8>>,
++    started: Instant,
++}
++
+ pub struct App {
+     core: Core,
+     about: About,
+@@ -810,6 +820,8 @@ pub struct App {
+     app_themes: Vec<String>,
+     /// FUSE directories of archives this process mounted for browsing
+     archive_mounts: FxHashSet<PathBuf>,
++    /// Archives an app shows files from, opened in place: kept mounted while the app runs
++    archive_viewers: Vec<ArchiveViewer>,
+     compio_tx: mpsc::Sender<Pin<Box<dyn Future<Output = ()> + Send>>>,
+     context_page: ContextPage,
+     dialog_pages: DialogPages,
+@@ -973,6 +985,19 @@ impl App {
+         if let ClipboardCache::Files(contents) = &self.clipboard_cache {
+             in_use.extend(crate::archive_browse::roots(&contents.paths));
+         }
++        // An app still shows files from it, such as a picture viewer
++        self.archive_viewers.retain(|viewer| {
++            viewer.started.elapsed() < crate::archive_browse::IN_PLACE_START_GRACE
++                || viewer
++                    .process
++                    .as_deref()
++                    .is_none_or(crate::archive_browse::process_runs)
++        });
++        in_use.extend(
++            self.archive_viewers
++                .iter()
++                .map(|viewer| viewer.root.clone()),
++        );
+         self.archive_mounts.retain(|root| {
+             let keep = in_use.contains(root);
+             if !keep {
+@@ -1023,15 +1048,25 @@ impl App {
+             return self.extract_to(paths);
+         }
+ 
+-        if copy_from_archives
+-            && paths
+-                .iter()
+-                .any(|path| crate::archive_browse::is_inside_archive(path.as_ref()))
+-        {
+-            return Self::open_archive_copies(
+-                paths.iter().map(|path| path.as_ref().to_owned()).collect(),
+-                None,
+-            );
++        if copy_from_archives {
++            // Pictures open where they are, so a viewer can go to the others next to them.
++            // Other files from an archive open as copies, which an app can change and save.
++            let mut copies = Vec::new();
++            for (mime, paths) in groups.iter_mut() {
++                if !crate::archive_browse::opens_in_place(mime) {
++                    paths.retain(|path| {
++                        let inside = crate::archive_browse::is_inside_archive(path);
++                        if inside {
++                            copies.push(path.clone());
++                        }
++                        !inside
++                    });
++                }
++            }
++            groups.retain(|_, paths| !paths.is_empty());
++            if !copies.is_empty() {
++                tasks.push(Self::open_archive_copies(copies, None));
++            }
+         }
+ 
+         'outer: for (mime, paths) in groups {
+@@ -1069,27 +1104,29 @@ impl App {
+             }
+ 
+             // Try mime apps, which should be faster than xdg-open
+-            if self.launch_from_mime_cache(&mime, &paths) {
++            if let Some(program) = self.launch_from_mime_cache(&mime, &paths) {
++                self.watch_archive_viewer(&paths, Some(&program));
+                 continue;
+             }
+ 
+             // loop through subclasses if available
+             if let Some(mime_sub_classes) = mime_icon::parent_mime_types(&mime) {
+                 for sub_class in mime_sub_classes {
+-                    if self.launch_from_mime_cache(&sub_class, &paths) {
++                    if let Some(program) = self.launch_from_mime_cache(&sub_class, &paths) {
++                        self.watch_archive_viewer(&paths, Some(&program));
+                         continue 'outer;
+                     }
+                 }
+             }
+ 
++            self.watch_archive_viewer(&paths, None);
++
+             // Fall back to using open crate
+             for path in paths {
+                 match open::that_detached(&path) {
+                     Ok(()) => {
+                         // A file in a browsed archive, or a copy of one, is gone after a while
+-                        if self.config.show_recents
+-                            && !crate::archive_browse::is_temporary(&path)
+-                        {
++                        if self.config.show_recents && !crate::archive_browse::is_temporary(&path) {
+                             let _ = recently_used_xbel::update_recently_used(
+                                 &path,
+                                 Self::APP_ID.to_string(),
+@@ -1173,8 +1210,7 @@ impl App {
+         if let Some(mut command) = app.command(&[path]).and_then(|v| v.into_iter().next()) {
+             match spawn_detached(&mut command) {
+                 Ok(()) => {
+-                    if self.config.show_recents && !crate::archive_browse::is_temporary(path)
+-                    {
++                    if self.config.show_recents && !crate::archive_browse::is_temporary(path) {
+                         let _ = recently_used_xbel::update_recently_used(
+                             &path.to_path_buf(),
+                             Self::APP_ID.to_string(),
+@@ -1184,7 +1220,12 @@ impl App {
+                     }
+                 }
+                 Err(err) => {
+-                    log::warn!("failed to open {} with {:?}: {}", path.display(), app.id, err);
++                    log::warn!(
++                        "failed to open {} with {:?}: {}",
++                        path.display(),
++                        app.id,
++                        err
++                    );
+                 }
+             }
+         } else {
+@@ -1298,8 +1339,10 @@ impl App {
+ 
+     /// Tells that something was not done because it would change a browsed archive.
+     fn archive_read_only(&mut self) -> Task<Message> {
+-        (self.toasts.push(widget::toaster::Toast::new(fl!("archive-read-only"))))
+-            .map(cosmic::Action::App)
++        (self
++            .toasts
++            .push(widget::toaster::Toast::new(fl!("archive-read-only"))))
++        .map(cosmic::Action::App)
+     }
+ 
+     /// Opens an archive file in the archive manager, if there is one.
+@@ -1310,7 +1353,25 @@ impl App {
+         }
+     }
+ 
+-    fn launch_from_mime_cache<P>(&self, mime: &Mime, paths: &[P]) -> bool
++    /// Keeps the archives that `paths` are in mounted while the app started for them runs.
++    /// `program` is the app's program, None when it is not known.
++    fn watch_archive_viewer(&mut self, paths: &[PathBuf], program: Option<&std::ffi::OsStr>) {
++        let roots: FxHashSet<PathBuf> = crate::archive_browse::roots(paths).collect();
++        if roots.is_empty() {
++            return;
++        }
++        let process = program.and_then(crate::archive_browse::process_name);
++        for root in roots {
++            self.archive_viewers.push(ArchiveViewer {
++                root,
++                process: process.clone(),
++                started: Instant::now(),
++            });
++        }
++    }
++
++    /// Launches the first app for `mime` that starts with `paths`, and returns its program.
++    fn launch_from_mime_cache<P>(&self, mime: &Mime, paths: &[P]) -> Option<std::ffi::OsString>
+     where
+         P: std::fmt::Debug + AsRef<Path> + AsRef<std::ffi::OsStr>,
+     {
+@@ -1321,6 +1382,7 @@ impl App {
+             let len = commands.len();
+ 
+             for (i, mut command) in commands.into_iter().enumerate() {
++                let program = command.get_program().to_owned();
+                 match spawn_detached(&mut command) {
+                     Ok(()) => {
+                         if self.config.show_recents {
+@@ -1337,7 +1399,7 @@ impl App {
+                             }
+                         }
+ 
+-                        return true;
++                        return Some(program);
+                     }
+                     Err(err) => {
+                         // More than one command: The app doesn't support lists of paths so each command
+@@ -1356,7 +1418,7 @@ impl App {
+         }
+ 
+         // No app matched for mimes and paths
+-        false
++        None
+     }
+ 
+     #[cfg(feature = "desktop")]
+@@ -2363,12 +2425,13 @@ impl App {
+     ) -> Task<Message> {
+         let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+         match self.tab_model.data::<Tab>(entity) {
+-            Some(tab) if !matches!(tab.mode, tab::Mode::Desktop) => {
+-                self.change_folder_view(Some(entity), |views, location, photos, default, mut tab| {
++            Some(tab) if !matches!(tab.mode, tab::Mode::Desktop) => self.change_folder_view(
++                Some(entity),
++                |views, location, photos, default, mut tab| {
+                     zoom(tab.view, &mut tab.icon_sizes);
+                     folder_view::remember(views, location, photos, default, &tab);
+-                })
+-            }
++                },
++            ),
+             Some(tab) => {
+                 let mut config = self.config.tab;
+                 zoom(tab.config.view, &mut config.icon_sizes);
+@@ -2385,7 +2448,9 @@ impl App {
+     ) -> Task<Message> {
+         let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+         let width = self.tab_model.data::<Tab>(entity).and_then(|tab| {
+-            (!matches!(tab.mode, tab::Mode::Desktop)).then(|| tab.grid_width()).flatten()
++            (!matches!(tab.mode, tab::Mode::Desktop))
++                .then(|| tab.grid_width())
++                .flatten()
+         });
+         self.zoom(Some(entity), |view, sizes| match view {
+             View::Grid => folder_view::zoom_grid(width, sizes, |sizes| step(view, sizes)),
+@@ -3356,6 +3421,7 @@ impl Application for App {
+             mode: flags.mode,
+             app_themes,
+             archive_mounts: FxHashSet::default(),
++            archive_viewers: Vec::new(),
+             compio_tx,
+             context_page: ContextPage::Preview(None, PreviewKind::Selected),
+             dialog_pages: DialogPages::new(),
+@@ -3730,7 +3796,10 @@ impl Application for App {
+         if let Some(tab) = self.tab_model.data_mut::<Tab>(entity)
+             && tab.gallery
+         {
+-            return self.update(Message::TabMessage(Some(entity), tab::Message::Gallery(false)));
++            return self.update(Message::TabMessage(
++                Some(entity),
++                tab::Message::Gallery(false),
++            ));
+         }
+ 
+         // Close menus and context panes in order per message
+@@ -3863,54 +3932,54 @@ impl Application for App {
+                     tab.set_opening_archive(None);
+                 }
+                 match result {
+-                Ok((root, mounted_here)) => {
+-                    if mounted_here {
+-                        self.archive_mounts.insert(root.clone());
+-                    }
+-                    let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+-                    if self.tab_model.data::<Tab>(entity).is_some() {
+-                        let message = match return_to {
+-                            // Mounted again: to the same folder in it
+-                            Some(archive_return) => {
+-                                let inner = archive_return
+-                                    .location
+-                                    .path_opt()
+-                                    .and_then(|path| crate::archive_browse::parse(path))
+-                                    .map(|archive_path| archive_path.inner)
+-                                    .unwrap_or_default();
+-                                let path = if inner.as_os_str().is_empty() {
+-                                    root
+-                                } else {
+-                                    root.join(inner)
+-                                };
+-                                let location = archive_return.location.with_path(path);
+-                                tab::Message::ArchiveRemounted(archive_return, Ok(location))
+-                            }
+-                            None => tab::Message::Location(Location::Path(root)),
+-                        };
+-                        return self.update(Message::TabMessage(Some(entity), message));
+-                    }
+-                    self.unmount_unused_archives();
+-                }
+-                Err(err) => {
+-                    log::warn!("failed to browse archive {}: {err}", archive.display());
+-                    let has_manager = self.archive_manager(&archive).is_some();
+-                    let toast = self.archive_browse_failed(&archive);
+-                    if let Some(archive_return) = return_to {
+-                        return Task::batch([
+-                            toast,
+-                            self.update(Message::TabMessage(
+-                                entity_opt,
+-                                tab::Message::ArchiveRemounted(archive_return, Err(archive)),
+-                            )),
+-                        ]);
++                    Ok((root, mounted_here)) => {
++                        if mounted_here {
++                            self.archive_mounts.insert(root.clone());
++                        }
++                        let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
++                        if self.tab_model.data::<Tab>(entity).is_some() {
++                            let message = match return_to {
++                                // Mounted again: to the same folder in it
++                                Some(archive_return) => {
++                                    let inner = archive_return
++                                        .location
++                                        .path_opt()
++                                        .and_then(|path| crate::archive_browse::parse(path))
++                                        .map(|archive_path| archive_path.inner)
++                                        .unwrap_or_default();
++                                    let path = if inner.as_os_str().is_empty() {
++                                        root
++                                    } else {
++                                        root.join(inner)
++                                    };
++                                    let location = archive_return.location.with_path(path);
++                                    tab::Message::ArchiveRemounted(archive_return, Ok(location))
++                                }
++                                None => tab::Message::Location(Location::Path(root)),
++                            };
++                            return self.update(Message::TabMessage(Some(entity), message));
++                        }
++                        self.unmount_unused_archives();
+                     }
+-                    // The message offers the archive manager; without one, the extract dialog opens
+-                    if has_manager {
+-                        return toast;
++                    Err(err) => {
++                        log::warn!("failed to browse archive {}: {err}", archive.display());
++                        let has_manager = self.archive_manager(&archive).is_some();
++                        let toast = self.archive_browse_failed(&archive);
++                        if let Some(archive_return) = return_to {
++                            return Task::batch([
++                                toast,
++                                self.update(Message::TabMessage(
++                                    entity_opt,
++                                    tab::Message::ArchiveRemounted(archive_return, Err(archive)),
++                                )),
++                            ]);
++                        }
++                        // The message offers the archive manager; without one, the extract dialog opens
++                        if has_manager {
++                            return toast;
++                        }
++                        return Task::batch([toast, self.open_file_in_app(&[archive])]);
+                     }
+-                    return Task::batch([toast, self.open_file_in_app(&[archive])]);
+-                }
+                 }
+             }
+             Message::ArchiveMountedForOperation(operation, archive_path, result) => match result {
+@@ -4428,7 +4497,10 @@ impl Application for App {
+                     // In the preview M marks the picture
+                     if modifiers.is_empty()
+                         && matches!(&key, Key::Character(c) if c.eq_ignore_ascii_case("m"))
+-                        && self.tab_model.data::<Tab>(entity).is_some_and(|tab| tab.gallery)
++                        && self
++                            .tab_model
++                            .data::<Tab>(entity)
++                            .is_some_and(|tab| tab.gallery)
+                     {
+                         return self.update(Action::ToggleMark.message(Some(entity)));
+                     }
+@@ -4497,7 +4569,17 @@ impl Application for App {
+                 }
+             }
+             Message::MaybeExit => {
+-                if self.core.main_window_id().is_none() && self.pending_operations.is_empty() {
++                // An app still showing files from an archive keeps it mounted: wait for it in the
++                // background, as the subscription checks again
++                self.unmount_unused_archives();
++                let viewers_open = self
++                    .archive_viewers
++                    .iter()
++                    .any(|viewer| viewer.process.is_some());
++                if self.core.main_window_id().is_none()
++                    && self.pending_operations.is_empty()
++                    && !viewers_open
++                {
+                     // Exit if window is closed and there are no pending operations
+                     for root in self.archive_mounts.drain() {
+                         crate::archive_browse::unmount(root);
+@@ -5288,6 +5370,13 @@ impl Application for App {
+             }
+             Message::QueueMove(id, to) => self.operation_queue.reorder(id, to),
+             Message::QueueTick => self.start_next_operation(),
++            Message::ArchiveViewersTick => {
++                self.unmount_unused_archives();
++                // The window closed while an app still showed files from an archive
++                if self.core.main_window_id().is_none() {
++                    return Task::done(cosmic::action::app(Message::MaybeExit));
++                }
++            }
+             Message::ParallelTransfers(parallel) => {
+                 config_set!(parallel_transfers, parallel);
+                 self.operation_queue.set_parallel(parallel);
+@@ -5980,7 +6069,6 @@ impl Application for App {
+                     if matches!(tab.mode, tab::Mode::Desktop) {
+                         return Task::none();
+                     }
+-
+                 }
+                 let large_grid = self.has_large_grid(entity);
+                 return self.change_folder_view(
+@@ -8167,6 +8255,18 @@ impl Application for App {
+                 })
+         }));
+ 
++        if self
++            .archive_viewers
++            .iter()
++            .any(|viewer| viewer.process.is_some())
++        {
++            // Unmount an archive once the app showing files from it has closed
++            subscriptions.push(
++                cosmic::iced::time::every(Duration::from_secs(20))
++                    .map(|_| Message::ArchiveViewersTick),
++            );
++        }
++
+         if !self.operation_queue.waiting().is_empty() {
+             // Another window may have the turn
+             subscriptions.push(
+diff --git a/src/archive_browse.rs b/src/archive_browse.rs
+index 8c76405..011d86e 100644
+--- a/src/archive_browse.rs
++++ b/src/archive_browse.rs
+@@ -319,6 +319,40 @@ pub fn runs_when_opened(mime: &Mime) -> bool {
+     .contains(&mime.essence_str())
+ }
+ 
++/// Whether files of this type open straight from a browsed archive, not as a copy: pictures, so
++/// that a viewer sees the other pictures next to them. The archive is read-only, so an app that
++/// tries to save a picture there gets an error and nothing changes.
++pub fn opens_in_place(mime: &Mime) -> bool {
++    mime.type_() == mime_guess::mime::IMAGE
++}
++
++/// How long an archive stays mounted after an app was started to show a file in it, even when no
++/// process of that app is seen yet.
++pub const IN_PLACE_START_GRACE: Duration = Duration::from_secs(60);
++
++/// The name the kernel shows for processes of `program` in `/proc/<pid>/comm`: its file name, cut
++/// to 15 bytes. None for programs that run the app under another name, such as `flatpak`.
++pub fn process_name(program: &OsStr) -> Option<Vec<u8>> {
++    let name = Path::new(program).file_name()?.as_bytes();
++    if name.is_empty() || ["flatpak", "env", "sh", "bash", "xdg-open"].iter().any(|n| n.as_bytes() == name) {
++        return None;
++    }
++    Some(name[..name.len().min(15)].to_vec())
++}
++
++/// Whether a process of this user with this name (as from [`process_name`]) runs.
++pub fn process_runs(name: &[u8]) -> bool {
++    let Ok(entries) = std::fs::read_dir("/proc") else {
++        // Cannot tell: keep the archive
++        return true;
++    };
++    entries.flatten().any(|entry| {
++        entry.file_name().as_bytes().iter().all(u8::is_ascii_digit)
++            && std::fs::read(entry.path().join("comm"))
++                .is_ok_and(|comm| comm.strip_suffix(b"\n").unwrap_or(&comm) == name)
++    })
++}
++
+ /// The name of the folder a file opened from an archive is copied to: the archive's name, so
+ /// people can tell where it came from, then a hash that differs for every copy.
+ fn open_copy_dir_name(archive_path: &ArchivePath, nanos: u128, counter: u64) -> OsString {
+@@ -456,6 +490,30 @@ fn unescape(text: &str) -> Option<Vec<u8>> {
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn pictures_open_in_place_and_other_files_as_copies() {
++        let mime = |m: &str| m.parse::<Mime>().unwrap();
++        assert!(opens_in_place(&mime("image/jpeg")));
++        assert!(opens_in_place(&mime("image/png")));
++        assert!(!opens_in_place(&mime("text/plain")));
++        assert!(!opens_in_place(&mime("application/pdf")));
++    }
++
++    #[test]
++    fn the_process_name_is_the_file_name_cut_to_15_bytes() {
++        assert_eq!(process_name(OsStr::new("/usr/bin/cosmic-viewer")).as_deref(), Some(&b"cosmic-viewer"[..]));
++        assert_eq!(process_name(OsStr::new("org.gnome.Loupe-with-long")).as_deref(), Some(&b"org.gnome.Loupe"[..]));
++        assert_eq!(process_name(OsStr::new("flatpak")), None);
++        assert_eq!(process_name(OsStr::new("")), None);
++    }
++
++    #[test]
++    fn a_running_process_is_found_by_its_name() {
++        let own = std::fs::read("/proc/self/comm").unwrap();
++        assert!(process_runs(own.strip_suffix(b"\n").unwrap()));
++        assert!(!process_runs(b"no-such-process"));
++    }
++
+     use super::*;
+ 
+     /// The FUSE directory GVFS makes for a mount URI: the host part of the URI, decoded once
