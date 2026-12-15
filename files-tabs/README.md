@@ -78,7 +78,7 @@ the folder you set them in. Switch between grid and list by right click, with Ct
 ![The preview in COSMIC Files: a large photo, its neighbours in a strip below with the current one highlighted and two marked, and a bar to show, copy or move the 12 marked files](../docs/media/files-photos.svg)
 
 **Large preview.** Select a picture and press Space. It fills the tab, with its neighbours in a strip below. The
-arrow keys, the mouse wheel or a click in the strip go to another one. Space or Esc closes the preview, and the
+arrow keys, the mouse wheel or a click in the strip go to another one; after the last picture comes the first. Space or Esc closes the preview, and the
 folder is still where you were. Delete moves a picture to the trash and shows the next one.
 
 **Pick the best ones.** Press Insert to mark a file, or M in the preview. Marks stay while you browse on, also

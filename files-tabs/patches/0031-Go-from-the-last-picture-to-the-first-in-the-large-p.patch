@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 15 Dec 2026 10:15:45 +0100
+Subject: [PATCH 31/31] Go from the last picture to the first in the large
+ preview
+
+Next on the last picture shows the first one and Previous on the first
+shows the last, with the arrows, the arrow keys and the mouse wheel.
+
+diff --git a/src/tab.rs b/src/tab.rs
+index 738c6b2..f895097 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -1820,7 +1820,8 @@ impl Tab {
+                         indices.reverse();
+                     }
+                     let mut found = false;
+-                    for (index, item) in indices {
++                    // Twice, so that past the last picture comes the first again
++                    for &(index, item) in indices.iter().chain(indices.iter()) {
+                         if self.select_focus.is_none() {
+                             found = true;
+                         }
+diff --git a/src/tab/gallery.rs b/src/tab/gallery.rs
+index a7bc11c..bea8d1e 100644
+--- a/src/tab/gallery.rs
++++ b/src/tab/gallery.rs
+@@ -164,7 +164,7 @@ impl Tab {
+             step(
+                 "go-previous-symbolic",
+                 Message::GalleryPrevious,
+-                current.is_some_and(|current| current > 0),
++                total > 1,
+             )
+             .into(),
+             widget::container(item.and_then(|item| self.large_picture(item)))
+@@ -173,7 +173,7 @@ impl Tab {
+             step(
+                 "go-next-symbolic",
+                 Message::GalleryNext,
+-                current.is_some_and(|current| current + 1 < total),
++                total > 1,
+             )
+             .into(),
+         ])
