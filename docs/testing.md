@@ -23,11 +23,12 @@ It runs, in order:
    skip themselves when 7-Zip is not installed.
 7. The tray-colors patch applied to the installed `cosmic-applets` commit, then the
    `cosmic-applet-status-area` tests.
-8. `text-editor/build.sh --test`: the text-editor patch series applied to the installed
+8. The panel patch applied to its tested `cosmic-panel` commit, then the panel's unit tests.
+9. `text-editor/build.sh --test`: the text-editor patch series applied to the installed
    `cosmic-edit` commit (and its one-line `cosmic-files` patch), then the 588 unit tests of the
    patched editor (`cargo test --release --bin cosmic-edit`).
 
-It stops at the first failure and prints `All tests passed.` at the end. Steps 4 to 8 need the
+It stops at the first failure and prints `All tests passed.` at the end. Steps 4 to 9 need the
 Rust toolchain and build dependencies from [taskbar](taskbar.md#commands), and network access for
 the first clone. `--fast` skips them.
 
@@ -53,6 +54,16 @@ file and continuing in a new window, a missing source and Retry, the CRC check, 
 system, and 300 failures with very long names in one dialog. Results are read from the files and the transfer journal. Run it before a change to `files-tabs` is
 released. It needs `sway`, `wtype` and `grim`.
 
+End-to-end test of the panel fix, not part of `test.sh` (about a minute):
+
+```sh
+panel/e2e.sh                        # the last build, else the installed patched panel
+panel/e2e.sh /usr/bin/cosmic-panel  # the unpatched panel: "shrink" must fail
+```
+
+It runs the panel in a nested `cosmic-comp` on an invisible desktop with a small applet that changes
+the size of popups with rounded corners. It needs `sway`.
+
 The taskbar can be tried the same way, by hand, on an invisible COSMIC desktop: headless `sway`, in it
 `COSMIC_BACKEND=winit cosmic-comp`, and in that `cosmic-settings-daemon` (without it no applet hears of a
 changed setting) and `cosmic-panel`, all with an own `HOME`, `XDG_RUNTIME_DIR` and D-Bus. On an Nvidia card the
@@ -67,6 +78,7 @@ nested compositor leaves popups out of the picture; use another GPU (`WLR_RENDER
 | Workspace Keeper | `ws-keeper/test_ws_keeper.py`, `lib/test_wsk.py` | snapshot contents and skipped apps, snapshot JSON round trip, empty/corrupt/wrong-shape snapshot files skipped, pruning to `KEEP`, picking the snapshot (before the session, a window on workspace 2+), title normalising, matching (app id, 0.75 threshold, best match first, duplicate titles, window closed since the snapshot), target workspace that no longer exists; watch: change kind (moved/new, closed, titles only, order ignored), write decision with an injected clock (debounce, 30 s cap, 60 s for titles, closes only after a later title change or move, a new window does not confirm, a reverted change dropped, nothing before the login grace), the watch loop against a fake connection and clock (one write per burst, lost connection writes nothing, a stalled logout writes nothing, a failed write is retried, unknown compositor start holds writes until found), starting the login restore after a desktop restart (not after a normal login, when disabled, or in a desktop that runs for long), moving windows with the same title, writing and pruning files, `main` exit status; `wsk.py`: string encoding and padding, message framing split across reads, closed socket raises, registry globals, workspace and toplevel events, closed windows removed with both handles destroyed and late events ignored, `complete()` |
 | Taskbar | patches `0002`, `0003`, `0008`, `0009`, `0011`, `0012`, `0014` and `0015` (in `detail.rs`, `launcher.rs`, `media.rs`, `window_tabs.rs`, `menu_page.rs`, `live_capture/pacing.rs`, `ignore_file.rs`, `taskbar_pid.rs`, `firefox_tabs.rs`, `term_tabs.rs`, `lib.rs`, `wayland_handler.rs`) | lz4/mozlz4 decoding including corrupt input, Firefox session parsing (selected tab, empty titles, bad indexes, invalid JSON), Firefox window matching (shared titles told apart by recent titles, no count when they cannot be, a stale then fresh session file, blank windows), terminal tab files (dead processes, malformed files, missing folder), the ignore file, title shortening; patch `0003`: workspace labels for the move menu (order by coordinates, names kept); live-preview pacing: no frame created inside a ready/failed handler, one frame in flight, stale timers ignored, exhaustive over event sequences up to 6; ignore file reloaded on mtime change; pid file written; move-to-workspace capability gate with the list COSMIC sends; workspace menu pages (main entry, back, fallback when no targets), named vs numbered labels; second row: 20 real titles (Teams, Slack, VS Code, Chrome, Firefox, GitHub, dashes), source precedence, count prefix kept when a higher source wins, overrides file; LauncherEntry partial merge and clearing, per-window vs per-app, forget on sender gone; MPRIS player-to-window matching; terminal/Files files re-read only on mtime change; patch `0037`: blank tabs stored with their URL as title, a unique title counted on first sight among many blank windows, a window whose tab switch the file has not seen takes the session window no other window shows, never another window's count; patch `0038` (`options.rs`, `lib.rs`): options file defaults, true/false, bad values keep the default; without the second line no row 2 (Firefox tabs, media), tab count as `(n) ` prefix for Firefox, Terminal and Files tabs, a long title measured on one line; hover does not start the preview when it is off; patch `0047` (`side_item.rs`): side panel badge (unread wins over the tab or item count, `99+` above 99, none without a count, the `detail` file's `-launcher` and `-count` rules), square item layout and overflow, the card opens right of a left panel and left of a right panel; patch `0049` (`tray_pin.rs`): pinned once at the end, unpinned under every id of the app, the order kept, written where the App List reads it, a damaged list left alone |
 | App List | patches `0005` and `0013` (`taskbar_hide.rs`) | which apps hide: a window on an active workspace (any workspace group) hides, pinned without windows stays, ignored apps stay, missing workspace info counts as shown, disabled hides nothing; pinned index mapping past hidden items; the ignore file; overflow and popup sizes, panel/popup split and pinned index exhaustive over every hidden mask up to 7 items, equal to upstream with nothing hidden; taskbar liveness from the pid file and `/proc` |
+| Panel fix | patch `0001` (`popup.rs`), `panel/e2e.sh` | the corner limit: half of the smaller side, odd and empty sizes, each corner on its own, no limit without a size; a popup that shrinks, grows or keeps its size, with and without rounded corners, leaves the panel running |
 | Terminal tab counts | patch `0002` (`tab_publisher.rs`) | JSON output and escaping, written file, skip unchanged, rewrite changed, file removed on drop |
 | Files tab counts | patch `0001` (`tab_publisher.rs`) | JSON output and escaping; coalescing with an injected clock: first change at once, unchanged skipped, change after the interval at once, only the latest change within the interval written at the deadline, a change reverted within the interval dropped; writer thread: written file (atomic, no temp file left), unchanged counts and title not rewritten, changed counts and title rewritten, nothing written without a title, file removed on window close and on drop |
 | Files transfer queue | patches `0003`, `0004` (`operation/queue.rs`, `transfer.rs`, `recursive.rs`) | one at a time within and between windows, order, start now, pause, cancel; journal states, continuing copies only the rest, missing source or target is an error, only own partial files removed, changed originals kept, a file never replaced by itself, more small files than may be open at once, damaged copy found by the CRC check |

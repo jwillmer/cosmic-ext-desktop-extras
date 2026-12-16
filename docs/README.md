@@ -10,6 +10,7 @@ and how to install it, start at the [main README](../README.md).
 | [terminal-tabs.md](terminal-tabs.md) | Patched COSMIC Terminal: the tab-count file it writes, copy on select, installed files |
 | [files-tabs.md](files-tabs.md) | Patched COSMIC Files: the tab and item-count file it writes, transfer queue and journal, 7-Zip, folder icons from `.directory`, installed files |
 | [tray-colors.md](tray-colors.md) | Patched tray applet: the icon colour rule, installed files |
+| [panel.md](panel.md) | Patched panel: why panel and dock vanished, the corner radius fix, installed files |
 | [text-editor/](text-editor/README.md) | Patched COSMIC Text Editor: Markdown views, "/" menu, Markdown shortcuts, list and table editing, large files, one window, session restore, change history, changed-on-disk bar, preview selection, two views and clones, tab file menu, typed and pasted paths in the file dialogs, sidebar width, Find and Replace window, Find All, Find in Files, links in the text, selection scrolling, link safety, installed files |
 | [ws-keeper.md](ws-keeper.md) | Workspace Keeper: snapshot rules, restore matching, pins, commands, services |
 | [show-desktop.md](show-desktop.md) | Show Desktop: minimize/restore logic, the Super+D shortcut |
@@ -19,7 +20,7 @@ and how to install it, start at the [main README](../README.md).
 Internal names are older than the folder names and stay as they are: the taskbar's binaries are
 `cosmic-applet-minimize-ws` and `cosmic-app-list-ws`, its settings live in
 `~/.config/minimize-ws/`, and its cache and state folders, systemd units and patch-series `NAME`
-say `minimize-ws`. The other patched tools use `term-tabs`, `files-tabs`, `tray-color` and `edit-md`
+say `minimize-ws`. The other patched tools use `term-tabs`, `files-tabs`, `tray-color`, `panel` and `edit-md`
 for the same purpose.
 
 ## Workarounds to remove

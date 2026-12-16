@@ -1,7 +1,7 @@
 # Patch series
 
 How the changes to System76's code ([taskbar](taskbar.md), [terminal-tabs](terminal-tabs.md),
-[files-tabs](files-tabs.md), [tray-colors](tray-colors.md) and
+[files-tabs](files-tabs.md), [tray-colors](tray-colors.md), [panel](panel.md) and
 [text-editor](text-editor/README.md)) are kept, changed and moved to new
 upstream versions.
 
@@ -21,6 +21,7 @@ Each patched project has a folder with:
 | `terminal-tabs/` | `pop-os/cosmic-term` | `cosmic-term` | `term-tabs` |
 | `files-tabs/` | `pop-os/cosmic-files` | `cosmic-files` | `files-tabs` |
 | `tray-colors/` | `pop-os/cosmic-applets` | `cosmic-applets` | `tray-color` |
+| `panel/` | `pop-os/cosmic-panel` | `cosmic-panel` | `panel` |
 | `text-editor/` | `pop-os/cosmic-edit` | `cosmic-edit` | `edit-md` |
 
 `lib/patchset.sh` applies the series with `git am -3`. A 3-way apply lets upstream changes near our
@@ -60,7 +61,7 @@ lib/patchset.sh <dir> export            write the dev worktree's commits back to
 lib/recut.sh <dir> [final-ref]          re-cut into the feature layout of <dir>/patch-groups and export (text-editor)
 ```
 
-`<dir>` is `taskbar`, `terminal-tabs`, `files-tabs`, `tray-colors` or `text-editor`. Commits made by the script are
+`<dir>` is `taskbar`, `terminal-tabs`, `files-tabs`, `tray-colors`, `panel` or `text-editor`. Commits made by the script are
 unsigned, as `patchset <patchset@localhost>`.
 
 Tests for both scripts: `lib/test_patchset.sh` (local temp repos, no network; part of `./test.sh`).
@@ -83,7 +84,7 @@ replaces all `.patch` files in `patches/` and writes the base to `patches/BASE`.
 ## After an apt update
 
 Applies to `cosmic-applets` (taskbar, tray-colors), `cosmic-term` (terminal-tabs),
-`cosmic-files` (files-tabs) and `cosmic-edit` (text-editor). Users need nothing: their builds stay
+`cosmic-files` (files-tabs), `cosmic-panel` (panel) and `cosmic-edit` (text-editor). Users need nothing: their builds stay
 on `BASE`. Moving the series to the new version is a maintainer step that ends in a release:
 
 1. Check: `lib/patchset.sh taskbar check` (against the installed commit), or every series at once
@@ -106,7 +107,8 @@ on `BASE`. Moving the series to the new version is a maintainer step that ends i
 
 The same for `terminal-tabs` with `~/.cache/term-tabs/cosmic-term` (reopen terminal windows
 afterwards), `files-tabs` with `~/.cache/files-tabs/cosmic-files`, `tray-colors` with
-`~/.cache/tray-color/cosmic-applets` (`cargo test -p cosmic-applet-status-area`), and
+`~/.cache/tray-color/cosmic-applets` (`cargo test -p cosmic-applet-status-area`), `panel` with
+`~/.cache/panel/cosmic-panel` (`panel/e2e.sh`, then log out and in), and
 `text-editor` with `~/.cache/edit-md/cosmic-edit` (`text-editor/build.sh --test`, which also prepares the
 `cosmic-files` checkout the editor builds against; reopen the Text Editor afterwards). The Text
 Editor ends with `lib/recut.sh text-editor` instead of `export`: see

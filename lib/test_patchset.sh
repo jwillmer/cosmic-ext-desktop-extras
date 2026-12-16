@@ -337,7 +337,7 @@ setup_check_sh() {
   chmod +x "$T/bin/journalctl" "$T/bin/gdbus"
   export PATH="$T/bin:$PATH" XDG_STATE_HOME="$T/state"
   local d
-  for d in taskbar terminal-tabs files-tabs text-editor tray-colors; do
+  for d in taskbar terminal-tabs files-tabs text-editor tray-colors panel; do
     mkdir -p "$T/repo/$d/patches"; echo "$C4" > "$T/repo/$d/patches/BASE"
   done
   cp "$(dirname "$PS")/../taskbar/check.sh" "$T/repo/taskbar/"

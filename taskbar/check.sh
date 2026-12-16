@@ -77,7 +77,8 @@ fi
 for t in "terminal-tabs term-tabs new terminals still start the old build. Run $UPDATE, then reopen terminals" \
          "files-tabs files-tabs new file manager windows still start the old build. Run $UPDATE, then reopen file manager windows" \
          "text-editor edit-md the Text Editor still starts the old build. Run $UPDATE, then reopen the Text Editor" \
-         "tray-colors tray-color the tray still runs the old build. Run $UPDATE"; do
+         "tray-colors tray-color the tray still runs the old build. Run $UPDATE" \
+         "panel panel the panel still runs the old build. Run $UPDATE, then log out and in"; do
   read -r dir name rest <<<"$t"
   f="${XDG_STATE_HOME:-$HOME/.local/state}/$name/built-commit"
   [[ -f "$f" ]] || continue
