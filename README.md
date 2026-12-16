@@ -117,6 +117,13 @@ monochrome icon.
 
 Install: `./install.sh tray-colors` · [More about tray colors](tray-colors/README.md)
 
+### Panel fix
+
+Panel and dock stay when a popup with rounded corners gets smaller. Without the fix they can
+vanish until the panel is restarted.
+
+Install: `./install.sh panel` · [More about the panel fix](panel/README.md)
+
 ### Text Editor
 
 **A Markdown notes editor that keeps your files plain: write like in Obsidian or Typora, inside
@@ -216,12 +223,12 @@ All installer commands:
 ./install.sh --dry-run <...>         show what would happen
 ```
 
-Tool names: `taskbar`, `terminal-tabs`, `files-tabs`, `tray-colors`, `text-editor`, `ws-keeper`,
-`show-desktop`.
+Tool names: `taskbar`, `terminal-tabs`, `files-tabs`, `tray-colors`, `panel`, `text-editor`,
+`ws-keeper`, `show-desktop`.
 
 ### What the build takes
 
-The taskbar, the two tab-count add-ons, tray colors and the Text Editor are compiled from System76's source code,
+The taskbar, the two tab-count add-ons, tray colors, the panel fix and the Text Editor are compiled from System76's source code,
 at the System76 commit the patches were tested on. That needs Rust and a few `-dev` packages; the
 installer offers to install them and asks for your password only for that step. The first taskbar
 build takes several minutes.
@@ -232,7 +239,7 @@ Workspace Keeper and Show Desktop need only Python 3, which Pop!_OS already has.
 
 - **Tested on Pop!_OS 24.04 with COSMIC.**
 - Other distributions with COSMIC are untested. The patched tools compare the installed COSMIC
-  version from the apt package (`cosmic-applets`, `cosmic-term`, `cosmic-files`, `cosmic-edit`)
+  version from the apt package (`cosmic-applets`, `cosmic-term`, `cosmic-files`, `cosmic-panel`, `cosmic-edit`)
   with the one they were tested on, so they need a Debian-style COSMIC install.
 - Disk space for System76's source code and the Rust build of the patched tools, kept under
   `~/.cache` so updates build faster.
@@ -287,6 +294,7 @@ known limits.
 | [terminal-tabs/README.md](terminal-tabs/README.md) | Terminal tab counts, copy on select |
 | [files-tabs/README.md](files-tabs/README.md) | Files tab counts, transfer queue, photo folders, 7z archives and folder icons |
 | [tray-colors/README.md](tray-colors/README.md) | Tray colors |
+| [panel/README.md](panel/README.md) | Panel fix |
 | [text-editor/README.md](text-editor/README.md) | Text Editor |
 | [ws-keeper/README.md](ws-keeper/README.md) | Workspace Keeper |
 | [show-desktop/README.md](show-desktop/README.md) | Show Desktop |

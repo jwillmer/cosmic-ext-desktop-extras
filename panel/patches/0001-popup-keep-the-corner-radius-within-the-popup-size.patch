@@ -1,0 +1,233 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Wed, 16 Dec 2026 09:45:47 +0100
+Subject: [PATCH] popup: keep the corner radius within the popup size
+
+The panel passed an applet popup's corner radius on at once, but set the
+size of its own popup later. When a popup shrank, the old radius was too
+large for the new size: cosmic-comp answers that with a fatal protocol
+error, and panel and dock vanish.
+
+Remember the requested radius and send it, limited to half of the smaller
+side, together with every new size. Limit the overflow popup's radius too.
+
+diff --git a/cosmic-panel-bin/src/space/overflow.rs b/cosmic-panel-bin/src/space/overflow.rs
+index 10fe0ca..12dee39 100644
+--- a/cosmic-panel-bin/src/space/overflow.rs
++++ b/cosmic-panel-bin/src/space/overflow.rs
+@@ -15,7 +15,9 @@ use smithay::{self};
+ use wayland_protocols::xdg::shell::client::xdg_positioner::{self, Anchor, Gravity};
+ 
+ use crate::iced::elements::{CosmicMappedInternal, PopupMappedInternal};
++use crate::xdg_shell_wrapper::server::handlers::cosmic_corner_radius::Corners;
+ use crate::xdg_shell_wrapper::shared_state::GlobalState;
++use crate::xdg_shell_wrapper::space::limit_corners;
+ use crate::xdg_shell_wrapper::space::{PanelPopup, WrapperPopupState};
+ use crate::xdg_shell_wrapper::wp_fractional_scaling::FractionalScalingManager;
+ use crate::xdg_shell_wrapper::wp_viewporter::ViewporterState;
+@@ -128,18 +130,22 @@ impl PanelSpace {
+ 
+         let cosmic = self.colors.theme.cosmic();
+         let radius_m = cosmic.corner_radii.radius_m;
++        let requested_corners = Corners {
++            top_left: radius_m[0] as u32,
++            top_right: radius_m[1] as u32,
++            bottom_right: radius_m[2] as u32,
++            bottom_left: radius_m[3] as u32,
++        };
++        let window_geometry = (popup_bbox.size.w.max(1), popup_bbox.size.h.max(1)).into();
+ 
+         let corner_radius = if let Some(corner_radius) = self.corner_radius_manager.as_ref()
+             && self.colors.theme.cosmic().frosted_applets
+             && corner_radius.version() >= 2
+         {
+             let c = corner_radius.get_corner_radius_surface(c_popup.xdg_surface(), &self.qh, ());
+-            c.set_radius(
+-                radius_m[0] as u32,
+-                radius_m[1] as u32,
+-                radius_m[2] as u32,
+-                radius_m[3] as u32,
+-            );
++            let Corners { top_left, top_right, bottom_right, bottom_left } =
++                limit_corners(requested_corners, Some(window_geometry));
++            c.set_radius(top_left, top_right, bottom_right, bottom_left);
+             Some(c)
+         } else {
+             None
+@@ -169,6 +175,8 @@ impl PanelSpace {
+                 pending_initial_commit: false,
+                 blur_surface,
+                 corner_radius,
++                requested_corners: Some(requested_corners),
++                window_geometry: Some(window_geometry),
+             },
+             section,
+         ));
+diff --git a/cosmic-panel-bin/src/space/panel_space.rs b/cosmic-panel-bin/src/space/panel_space.rs
+index fc1e57e..dd2ecbf 100644
+--- a/cosmic-panel-bin/src/space/panel_space.rs
++++ b/cosmic-panel-bin/src/space/panel_space.rs
+@@ -14,7 +14,7 @@ use crate::iced::elements::{PanelSpaceElement, PopupMappedInternal};
+ use crate::workspaces_dbus::CosmicWorkspaces;
+ use crate::xdg_shell_wrapper::client::handlers::overlap::{OverlapNotificationV1, OverlapNotifyV1};
+ use crate::xdg_shell_wrapper::client_state::{ClientFocus, FocusStatus};
+-use crate::xdg_shell_wrapper::server::handlers::cosmic_corner_radius::{CacheableCorners, Corners};
++use crate::xdg_shell_wrapper::server::handlers::cosmic_corner_radius::CacheableCorners;
+ use crate::xdg_shell_wrapper::server::handlers::panel_applet::{AppletSettings, PanelSettings};
+ use crate::xdg_shell_wrapper::server_state::{ServerFocus, ServerPtrFocus};
+ use crate::xdg_shell_wrapper::shared_state::GlobalState;
+@@ -2617,13 +2617,9 @@ impl PanelSpace {
+             )
+         });
+ 
+-        if let Some(Corners { top_left, top_right, bottom_right, bottom_left }) = corners.0 {
+-            corners_surface.set_radius(top_left, top_right, bottom_right, bottom_left);
+-        } else {
+-            corners_surface.unset_radius();
+-        }
+-
+         popup.popup.corner_radius = Some(corners_surface);
++        popup.popup.requested_corners = corners.0;
++        popup.popup.update_corners();
+ 
+         true
+     }
+diff --git a/cosmic-panel-bin/src/space/wrapper_space.rs b/cosmic-panel-bin/src/space/wrapper_space.rs
+index ce53cef..d8f2e53 100644
+--- a/cosmic-panel-bin/src/space/wrapper_space.rs
++++ b/cosmic-panel-bin/src/space/wrapper_space.rs
+@@ -231,11 +231,12 @@ impl WrapperSpace for PanelSpace {
+ 
+         let input_region = Region::new(compositor_state)?;
+ 
+-        if let Some(s_window_geometry) = with_states(s_surface.wl_surface(), |states| {
++        let s_window_geometry = with_states(s_surface.wl_surface(), |states| {
+             let mut guard = states.cached_state.get::<SurfaceCachedState>();
+             let pending = guard.pending();
+             pending.geometry
+-        }) {
++        });
++        if let Some(s_window_geometry) = s_window_geometry {
+             c_popup.xdg_surface().set_window_geometry(
+                 s_window_geometry.loc.x,
+                 s_window_geometry.loc.y,
+@@ -304,6 +305,9 @@ impl WrapperSpace for PanelSpace {
+                 pending_initial_commit: true,
+                 blur_surface: None,
+                 corner_radius: None,
++                requested_corners: None,
++                window_geometry: s_window_geometry
++                    .map(|g| (g.size.w.max(1), g.size.h.max(1)).into()),
+             },
+             s_surface,
+         });
+diff --git a/cosmic-panel-bin/src/xdg_shell_wrapper/space/popup.rs b/cosmic-panel-bin/src/xdg_shell_wrapper/space/popup.rs
+index 5840bb5..68c336a 100644
+--- a/cosmic-panel-bin/src/xdg_shell_wrapper/space/popup.rs
++++ b/cosmic-panel-bin/src/xdg_shell_wrapper/space/popup.rs
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MPL-2.0
+ 
++use crate::xdg_shell_wrapper::server::handlers::cosmic_corner_radius::Corners;
+ use cctk::wayland_client::protocol::wl_seat::WlSeat;
+ use cctk::wayland_client::protocol::wl_surface::WlSurface;
+ use cosmic_protocols::corner_radius::v1::client::cosmic_corner_radius_toplevel_v1::CosmicCornerRadiusToplevelV1;
+@@ -65,6 +66,11 @@ pub struct PanelPopup {
+     pub blur_surface: Option<ExtBackgroundEffectSurfaceV1>,
+     /// corners
+     pub corner_radius: Option<CosmicCornerRadiusToplevelV1>,
++    /// corners requested by the embedded client, before limiting them to
++    /// `window_geometry`
++    pub requested_corners: Option<Corners>,
++    /// size of the window geometry last set on `c_popup`
++    pub window_geometry: Option<Size<i32, Logical>>,
+ 
+     /// the popup on the layer shell surface
+     pub c_popup: Popup,
+@@ -100,7 +106,46 @@ pub struct PanelPopup {
+     pub pending_initial_commit: bool,
+ }
+ 
++/// Limit the corners to half of the smaller side of the window geometry. The
++/// compositor answers anything larger with a fatal `radius_too_large`.
++pub fn limit_corners(corners: Corners, geometry: Option<Size<i32, Logical>>) -> Corners {
++    let Some(size) = geometry else {
++        return corners;
++    };
++    let max = (size.w.min(size.h) / 2).max(0) as u32;
++    Corners {
++        top_left: corners.top_left.min(max),
++        top_right: corners.top_right.min(max),
++        bottom_right: corners.bottom_right.min(max),
++        bottom_left: corners.bottom_left.min(max),
++    }
++}
++
+ impl PanelPopup {
++    /// Set the window geometry of `c_popup`, and the corners that go with it.
++    ///
++    /// The client adapts its corners to a new size only after it was configured,
++    /// so both must change in the same commit.
++    pub fn set_window_geometry(&mut self, width: i32, height: i32) {
++        self.c_popup.xdg_surface().set_window_geometry(0, 0, width, height);
++        self.window_geometry = Some((width, height).into());
++        self.update_corners();
++    }
++
++    /// Send the requested corners, limited to the current window geometry.
++    pub fn update_corners(&self) {
++        let Some(surface) = self.corner_radius.as_ref() else {
++            return;
++        };
++        if let Some(corners) = self.requested_corners {
++            let Corners { top_left, top_right, bottom_right, bottom_left } =
++                limit_corners(corners, self.window_geometry);
++            surface.set_radius(top_left, top_right, bottom_right, bottom_left);
++        } else {
++            surface.unset_radius();
++        }
++    }
++
+     /// Commit the popup we created in the compositor, mapping it.
+     ///
+     /// For a popup proxied from an embedded client this is deferred until that
+@@ -150,7 +195,7 @@ impl WrapperPopup {
+                     self.popup.rectangle.size.h.max(1),
+                 );
+             }
+-            self.popup.c_popup.xdg_surface().set_window_geometry(0, 0, width, height);
++            self.popup.set_window_geometry(width, height);
+ 
+             self.popup.damage_tracked_renderer = OutputDamageTracker::new(
+                 scaled_size,
+@@ -164,3 +209,30 @@ impl WrapperPopup {
+         self.s_surface.alive()
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn all(r: u32) -> Corners {
++        Corners { top_left: r, top_right: r, bottom_right: r, bottom_left: r }
++    }
++
++    fn values(c: Corners) -> [u32; 4] {
++        [c.top_left, c.top_right, c.bottom_right, c.bottom_left]
++    }
++
++    #[test]
++    fn corners_never_exceed_half_of_the_smaller_side() {
++        for (w, h, max) in [(40, 300, 20), (300, 41, 20), (1, 1, 0), (0, 0, 0), (-5, 10, 0)] {
++            assert_eq!(values(limit_corners(all(40), Some((w, h).into()))), [max; 4]);
++        }
++    }
++
++    #[test]
++    fn fitting_corners_are_kept_one_by_one() {
++        let c = Corners { top_left: 0, top_right: 8, bottom_right: 20, bottom_left: 21 };
++        assert_eq!(values(limit_corners(c, Some((40, 40).into()))), [0, 8, 20, 20]);
++        assert_eq!(values(limit_corners(all(40), None)), [40; 4]);
++    }
++}

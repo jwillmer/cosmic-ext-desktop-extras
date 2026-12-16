@@ -56,7 +56,7 @@ t_install_all_then_uninstall_all() {
   inst all
   local b="$HOME/.local/bin" a="$HOME/.local/share/applications" u="$HOME/.config/systemd/user"
   for f in cosmic-applet-minimize-ws cosmic-app-list-ws cosmic-term-tabs cosmic-files-tabs \
-           cosmic-applet-status-area-color cosmic-edit-md ws-keeper show-desktop; do
+           cosmic-applet-status-area-color cosmic-panel cosmic-edit-md ws-keeper show-desktop; do
     [[ -x "$b/$f" ]] || fail "$b/$f not installed"
   done
   grep -qx "Exec=$b/cosmic-applet-minimize-ws" "$a/com.system76.CosmicAppletMinimize.desktop" || fail "taskbar desktop entry"
@@ -89,7 +89,7 @@ for p in sys.argv[1:]:
   assert_none_forbidden
 
   "$REPO/install.sh" --list > "$T/list"
-  [[ "$(grep -c ' yes ' "$T/list")" == 7 ]] || fail "--list: $(cat "$T/list")"
+  [[ "$(grep -c ' yes ' "$T/list")" == 8 ]] || fail "--list: $(cat "$T/list")"
 
   inst all   # again: idempotent
   [[ "$(grep -c 'show-desktop' "$sc")" == 1 ]] || fail "shortcut added twice: $(cat "$sc")"
@@ -98,7 +98,7 @@ for p in sys.argv[1:]:
   touch "$HOME/.local/state/ws-keeper/snap.json" "$HOME/.config/minimize-ws/ignore"
   inst --uninstall all
   assert_gone "$b/cosmic-applet-minimize-ws" "$b/cosmic-app-list-ws" "$b/cosmic-term-tabs" "$b/cosmic-files-tabs" \
-    "$b/cosmic-applet-status-area-color" "$b/cosmic-edit-md" "$b/ws-keeper" "$b/show-desktop" "$b/cosmic-term" "$b/cosmic-files" \
+    "$b/cosmic-applet-status-area-color" "$b/cosmic-panel" "$HOME/.local/state/panel/built-commit" "$b/cosmic-edit-md" "$b/ws-keeper" "$b/show-desktop" "$b/cosmic-term" "$b/cosmic-files" \
     "$a/com.system76.CosmicAppletMinimize.desktop" "$a/com.system76.CosmicAppList.desktop" \
     "$a/com.system76.CosmicTerm.desktop" "$a/com.system76.CosmicFiles.desktop" "$a/com.system76.CosmicAppletStatusArea.desktop" \
     "$a/com.system76.CosmicEdit.desktop" "$HOME/.local/state/edit-md/built-commit" \
@@ -113,7 +113,7 @@ for p in sys.argv[1:]:
   [[ -f "$HOME/.config/minimize-ws/ignore" ]] || fail "taskbar config removed"
   [[ -d "$HOME/.local/state/minimize-ws" ]] || fail "taskbar state folder removed"
   "$REPO/install.sh" --list > "$T/list"
-  [[ "$(grep -c ' no ' "$T/list")" == 7 ]] || fail "--list after uninstall: $(cat "$T/list")"
+  [[ "$(grep -c ' no ' "$T/list")" == 8 ]] || fail "--list after uninstall: $(cat "$T/list")"
 }
 
 t_dry_run_changes_nothing() {
@@ -136,6 +136,23 @@ t_check_timer_follows_patched_tools() {
   [[ -f "$u/minimize-ws-check.timer" ]] || fail "timer removed while the taskbar is installed"
   inst --uninstall taskbar
   assert_gone "$u/minimize-ws-check.timer"
+}
+
+t_panel_alone() {
+  # The running panel is never stopped: the patched one starts at the next login.
+  stub pgrep 'echo 1234'
+  stub pkill "echo \"pkill \$*\" >> '$T/forbidden.log'"
+  stub kill "echo \"kill \$*\" >> '$T/forbidden.log'"
+  inst panel
+  [[ -x "$HOME/.local/bin/cosmic-panel" ]] || fail "cosmic-panel not installed"
+  [[ ! -e "$HOME/.local/bin/cosmic-panel.new" ]] || fail "temporary file left"
+  grep -qxF "$(cat "$REPO/panel/patches/BASE")" "$HOME/.local/state/panel/built-commit" || fail "panel built-commit"
+  grep -qF "log out and in" "$T/out" || fail "no next step: $(cat "$T/out")"
+  [[ -f "$HOME/.config/systemd/user/minimize-ws-check.timer" ]] || fail "update timer not installed"
+  inst --uninstall panel
+  assert_gone "$HOME/.local/bin/cosmic-panel" "$HOME/.local/state/panel/built-commit" \
+    "$HOME/.config/systemd/user/minimize-ws-check.timer"
+  assert_none_forbidden
 }
 
 t_text_editor_alone() {

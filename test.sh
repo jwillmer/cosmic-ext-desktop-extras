@@ -33,5 +33,7 @@ CACHE="${XDG_CACHE_HOME:-$HOME/.cache}"
 (cd "$CACHE/files-tabs/cosmic-files" && cargo test --release -q --lib)
 "$R/lib/patchset.sh" "$R/tray-colors" apply
 (cd "$CACHE/tray-color/cosmic-applets" && cargo test --release -q -p cosmic-applet-status-area)
+"$R/lib/patchset.sh" "$R/panel" apply
+(cd "$CACHE/panel/cosmic-panel" && cargo test --release -q --bin cosmic-panel)
 "$R/text-editor/build.sh" --test   # also prepares the cosmic-files checkout the editor builds against
 echo "All tests passed."
