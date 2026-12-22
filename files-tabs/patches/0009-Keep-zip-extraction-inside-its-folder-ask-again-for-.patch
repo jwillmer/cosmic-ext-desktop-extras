@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:13:45 +0100
-Subject: [PATCH 09/33] Keep zip extraction inside its folder, ask again for
+Subject: [PATCH 09/34] Keep zip extraction inside its folder, ask again for
  passwords on retry
 
 A zip could bring a link and then write through it to any place. Failed operations do not keep
@@ -63,10 +63,10 @@ index 45e89d8..5161be7 100644
          {
              files_by_last_modified.push((outpath.clone(), last_modified));
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index eca228f..fe86c7e 100644
+index c0f44fb..d577b45 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
-@@ -739,6 +739,35 @@ impl Operation {
+@@ -752,6 +752,35 @@ impl Operation {
          )
      }
  
@@ -102,7 +102,7 @@ index eca228f..fe86c7e 100644
      /// Failed operations are shown and kept, their passwords must not be. An empty one stays.
      pub fn without_password(mut self) -> Self {
          if let Self::Compress { password, .. }
-@@ -1642,4 +1671,56 @@ mod tests {
+@@ -1655,4 +1684,56 @@ mod tests {
  
          Ok(())
      }

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:26:52 +0100
-Subject: [PATCH 10/33] Keep originals and foreign files safe when transfers
+Subject: [PATCH 10/34] Keep originals and foreign files safe when transfers
  stop, fail or continue
 
 A missing source never counts as copied. Only the incomplete file this transfer made is removed.
@@ -218,7 +218,7 @@ index 9a6f08b..ded5b12 100644
 +    }
 +}
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index fe86c7e..5c2ab42 100644
+index d577b45..52aab4f 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
 @@ -33,7 +33,7 @@ pub mod transfer;
@@ -256,7 +256,7 @@ index fe86c7e..5c2ab42 100644
          // A continued transfer keeps the targets of its first run.
          let earlier_pairs = controller.transfer().and_then(|transfer| transfer.pairs());
          if earlier_pairs.is_some() && !to.is_dir() {
-@@ -162,7 +165,8 @@ async fn copy_or_move(
+@@ -175,7 +178,8 @@ async fn copy_or_move(
              if matches!(method, Method::Move { .. }) && !is_continued {
                  from_to_pairs
                      .into_iter()
@@ -266,7 +266,7 @@ index fe86c7e..5c2ab42 100644
                          //TODO: show replace dialog here?
                          if to.exists() {
                              return Some((from, to));
-@@ -171,6 +175,9 @@ async fn copy_or_move(
+@@ -184,6 +188,9 @@ async fn copy_or_move(
                          match compio::fs::rename(&from, &to).await {
                              Ok(()) => {
                                  log::info!("renamed {} to {}", from.display(), to.display());
@@ -276,7 +276,7 @@ index fe86c7e..5c2ab42 100644
                                  None
                              }
                              Err(err) => {
-@@ -239,9 +246,16 @@ async fn copy_or_move(
+@@ -252,9 +259,16 @@ async fn copy_or_move(
              });
          }
  
@@ -294,7 +294,7 @@ index fe86c7e..5c2ab42 100644
  
          Result::<OperationSelection, OperationError>::Ok(context.op_sel)
      })
-@@ -500,7 +514,10 @@ impl OperationError {
+@@ -513,7 +527,10 @@ impl OperationError {
      }
  
      pub fn from_err<T: ToString>(err: T, controller: &Controller) -> Self {
@@ -306,7 +306,7 @@ index fe86c7e..5c2ab42 100644
  
          Self {
              kind: OperationErrorType::Generic(err.to_string()),
-@@ -1592,7 +1609,7 @@ mod tests {
+@@ -1605,7 +1622,7 @@ mod tests {
          );
          operation_copy(vec![first_file.clone()], second_dir.clone())
              .await

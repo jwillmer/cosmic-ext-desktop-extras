@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:03:40 +0100
-Subject: [PATCH 07/33] Create 7z archives
+Subject: [PATCH 07/34] Create 7z archives
 
 With compression level, password, hidden file names and split size. The archive is made in a hidden
 folder and moved when it is complete, so no existing file is changed and no partial one is left.
@@ -168,10 +168,10 @@ index d97caf4..7303f76 100644
              }
              DialogPage::EmptyTrash => widget::dialog()
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index ee4f8ce..919db70 100644
+index 025cdf6..b415490 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
-@@ -709,7 +709,11 @@ impl Operation {
+@@ -722,7 +722,11 @@ impl Operation {
      pub fn failed_text(&self, err: &str) -> String {
          match self {
              // The error says everything there is to know.
@@ -184,7 +184,7 @@ index ee4f8ce..919db70 100644
              _ => format!("{self:#?}\n{err}"),
          }
      }
-@@ -768,6 +772,21 @@ impl Operation {
+@@ -781,6 +785,21 @@ impl Operation {
  
          //TODO: IF ERROR, RETURN AN Operation THAT CAN UNDO THE CURRENT STATE
          let paths: Result<OperationSelection, OperationError> = match self {
@@ -206,7 +206,7 @@ index ee4f8ce..919db70 100644
              Self::Compress {
                  paths,
                  to,
-@@ -803,6 +822,7 @@ impl Operation {
+@@ -816,6 +835,7 @@ impl Operation {
                          }
  
                          match archive_type {

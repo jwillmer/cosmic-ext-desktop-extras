@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 16:15:38 +0100
-Subject: [PATCH 03/33] Run long file operations one after the other
+Subject: [PATCH 03/34] Run long file operations one after the other
 
 Copies, moves between file systems, compressing and extracting wait for their turn instead of
 running at once. A waiting operation can be started by hand or cancelled.
@@ -267,7 +267,7 @@ index 691316c..053d638 100644
      }
  
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index b5257d9..64e1f75 100644
+index 3950759..de82403 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
 @@ -24,6 +24,9 @@ pub mod controller;
@@ -280,7 +280,7 @@ index b5257d9..64e1f75 100644
  pub use self::reader::OpReader;
  pub mod reader;
  
-@@ -501,6 +504,7 @@ impl Operation {
+@@ -514,6 +517,7 @@ impl Operation {
              ControllerState::Paused => fl!("progress-paused", percent = percent),
              ControllerState::Cancelled => fl!("progress-cancelled", percent = percent),
              ControllerState::Failed => fl!("progress-failed", percent = percent),

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Tue, 15 Dec 2026 12:13:49 +0100
-Subject: [PATCH 32/33] Open pictures from an archive in place
+Subject: [PATCH 32/34] Open pictures from an archive in place
 
 A picture opened from a browsed archive opened as a single copy, so the
 viewer saw no other pictures to go to. Pictures now open from the

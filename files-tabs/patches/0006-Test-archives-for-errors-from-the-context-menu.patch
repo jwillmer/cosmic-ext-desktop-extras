@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:01:24 +0100
-Subject: [PATCH 06/33] Test archives for errors from the context menu
+Subject: [PATCH 06/34] Test archives for errors from the context menu
 
 Runs as a queued operation. Says when there are no errors, and names the broken files otherwise.
 Failed operations no longer keep or show the password.
@@ -159,10 +159,10 @@ index 19e956e..fb72033 100644
                  children.push(menu_item(fl!("compress"), Action::Compress));
                  children.push(menu::Item::Divider);
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index d701334..ee4f8ce 100644
+index 4cc4912..025cdf6 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
-@@ -467,6 +467,11 @@ pub enum Operation {
+@@ -480,6 +480,11 @@ pub enum Operation {
          path: PathBuf,
          mode: u32,
      },
@@ -174,7 +174,7 @@ index d701334..ee4f8ce 100644
  }
  
  #[derive(Clone, Debug)]
-@@ -605,6 +610,12 @@ impl Operation {
+@@ -618,6 +623,12 @@ impl Operation {
                      mode = format!("{:#03o}", mode)
                  )
              }
@@ -187,7 +187,7 @@ index d701334..ee4f8ce 100644
          }
      }
  
-@@ -686,9 +697,34 @@ impl Operation {
+@@ -699,9 +710,34 @@ impl Operation {
                      mode = format!("{:#03o}", mode)
                  )
              }
@@ -222,7 +222,7 @@ index d701334..ee4f8ce 100644
      pub const fn show_progress_notification(&self) -> bool {
          // Long running operations show a progress notification
          match self {
-@@ -700,7 +736,8 @@ impl Operation {
+@@ -713,7 +749,8 @@ impl Operation {
              | Self::Extract { .. }
              | Self::Move { .. }
              | Self::PermanentlyDelete { .. }
@@ -232,7 +232,7 @@ index d701334..ee4f8ce 100644
              Self::NewFile { .. }
              | Self::NewFolder { .. }
              | Self::RemoveFromRecents { .. }
-@@ -715,6 +752,7 @@ impl Operation {
+@@ -728,6 +765,7 @@ impl Operation {
              Self::Compress { .. } => Some(self.completed_text()),
              Self::Delete { .. } => Some(self.completed_text()),
              Self::Extract { .. } => Some(self.completed_text()),
@@ -240,7 +240,7 @@ index d701334..ee4f8ce 100644
              //TODO: more toasts
              _ => None,
          }
-@@ -1228,6 +1266,12 @@ impl Operation {
+@@ -1241,6 +1279,12 @@ impl Operation {
                  .map_err(|e| OperationError::from_err(e, &controller))?;
                  Ok(OperationSelection::default())
              }

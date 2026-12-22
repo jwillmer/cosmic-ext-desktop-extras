@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 16:55:21 +0100
-Subject: [PATCH 04/33] Continue interrupted transfers, check copies and manage
+Subject: [PATCH 04/34] Continue interrupted transfers, check copies and manage
  the queue
 
 Copies and moves keep a journal and continue after a crash or reboot with the files that are
@@ -851,7 +851,7 @@ index 053d638..9a6f08b 100644
          self.inner.progress.load(atomic::Ordering::Relaxed)
      }
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index 64e1f75..f688b3a 100644
+index de82403..a8942c4 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
 @@ -7,6 +7,7 @@ use std::fs;
@@ -892,7 +892,7 @@ index 64e1f75..f688b3a 100644
          // Handle duplicate file names by renaming paths
          let from_to_pairs_iter = paths
              .into_iter()
-@@ -136,50 +149,66 @@ async fn copy_or_move(
+@@ -149,50 +162,66 @@ async fn copy_or_move(
                  }
              });
  
@@ -991,7 +991,7 @@ index 64e1f75..f688b3a 100644
                  let item_progress = match progress.total_bytes {
                      Some(total_bytes) => {
                          if total_bytes == 0 {
-@@ -579,6 +608,22 @@ impl Operation {
+@@ -592,6 +621,22 @@ impl Operation {
          }
      }
  

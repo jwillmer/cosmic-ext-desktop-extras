@@ -206,7 +206,9 @@ support seeking"), so 7z, RAR and ISO are not browsed.
 - Mounts this process made are tracked and unmounted when no tab shows them, not while an operation runs.
   An archive stays mounted while the clipboard of this window holds files from it, and a copy whose
   archive was unmounted since (for example pasted in another window) mounts it again, once. Back or Forward
-  into an unmounted archive mounts it again. A crash leaves the mount until logout.
+  into an unmounted archive mounts it again. A crash leaves the mount until the next start of Files: at start,
+  with no other Files process running, it unmounts every archive mount (`$XDG_RUNTIME_DIR/gvfs/archive:*`)
+  that no process of the user has a file, mapped file or working folder in (`/proc/*/fd`, `maps`, `cwd`).
 - `Location::is_read_only()` gates menus, shortcuts, drops and dialogs; `guard()` in `App::operation` is the
   last check: a Move out of an archive becomes a Copy, any write into one is refused with a toast.
 - Opening a file inside copies it to `~/.cache/cosmic-files-tabs/archive-open/<archive>-<hash>/` off the UI

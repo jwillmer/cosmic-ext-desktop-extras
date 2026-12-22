@@ -1,11 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 18:18:50 +0100
-Subject: [PATCH 11/33] Copy small files several at a time
+Subject: [PATCH 11/34] Copy small files several at a time
 
 
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index 5c2ab42..b204d60 100644
+index 52aab4f..01490c8 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
 @@ -35,6 +35,7 @@ pub mod reader;

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 23:20:02 +0100
-Subject: [PATCH 12/33] Say what failed in plain words, and keep lists short
+Subject: [PATCH 12/34] Say what failed in plain words, and keep lists short
  with many files
 
 
@@ -431,7 +431,7 @@ index 37b7ab6..67f6807 100644
  mod sevenzip;
  mod spawn_detached;
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index b204d60..a2e7ab0 100644
+index 01490c8..8ca2dc9 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
 @@ -1,7 +1,6 @@
@@ -459,7 +459,7 @@ index b204d60..a2e7ab0 100644
                  &controller,
              ));
          }
-@@ -297,12 +297,12 @@ pub struct SyncError(pub Box<[(io::Error, PathBuf)]>);
+@@ -310,12 +310,12 @@ pub struct SyncError(pub Box<[(io::Error, PathBuf)]>);
  
  impl Display for SyncError {
      fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -478,7 +478,7 @@ index b204d60..a2e7ab0 100644
      }
  }
  
-@@ -376,36 +376,16 @@ pub fn copy_unique_path(from: &Path, to: &Path) -> PathBuf {
+@@ -389,36 +389,16 @@ pub fn copy_unique_path(from: &Path, to: &Path) -> PathBuf {
      to
  }
  
@@ -523,7 +523,7 @@ index b204d60..a2e7ab0 100644
  }
  
  #[derive(Clone, Debug, Default)]
-@@ -549,28 +529,32 @@ impl std::fmt::Display for OperationError {
+@@ -562,28 +542,32 @@ impl std::fmt::Display for OperationError {
  }
  
  impl Operation {
@@ -561,7 +561,7 @@ index b204d60..a2e7ab0 100644
                  progress = progress()
              ),
              Self::Delete { paths } => fl!(
-@@ -592,64 +576,97 @@ impl Operation {
+@@ -605,64 +589,97 @@ impl Operation {
                  "extracting",
                  items = paths.len(),
                  from = paths_parent_name(paths),
@@ -677,7 +677,7 @@ index b204d60..a2e7ab0 100644
          }
      }
  
-@@ -659,13 +676,13 @@ impl Operation {
+@@ -672,13 +689,13 @@ impl Operation {
                  "compressed",
                  items = paths.len(),
                  from = paths_parent_name(paths),
@@ -693,7 +693,7 @@ index b204d60..a2e7ab0 100644
              ),
              Self::Delete { paths } => fl!(
                  "moved",
-@@ -683,66 +700,55 @@ impl Operation {
+@@ -696,66 +713,55 @@ impl Operation {
                  "extracted",
                  items = paths.len(),
                  from = paths_parent_name(paths),

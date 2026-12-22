@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Mon, 14 Dec 2026 13:11:22 +0100
-Subject: [PATCH 19/33] Ask before files that are moved together replace each
+Subject: [PATCH 19/34] Ask before files that are moved together replace each
  other
 
 Files of the same name from several folders, for example search results, were renamed at the same time
@@ -45,7 +45,7 @@ index 61ca81e..54503ca 100644
                  }
              }
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index d048007..a1c4f42 100644
+index bade637..1af27c0 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
 @@ -1,6 +1,7 @@
@@ -65,7 +65,7 @@ index d048007..a1c4f42 100644
      Skip(bool),
      Cancel,
      /// The window closed before the user answered.
-@@ -165,10 +166,18 @@ async fn copy_or_move(
+@@ -178,10 +179,18 @@ async fn copy_or_move(
              transfer.set_pairs(&from_to_pairs);
          }
  
@@ -85,7 +85,7 @@ index d048007..a1c4f42 100644
              if matches!(method, Method::Move { .. }) && !is_continued {
                  from_to_pairs
                      .into_iter()
-@@ -209,6 +218,7 @@ async fn copy_or_move(
+@@ -222,6 +231,7 @@ async fn copy_or_move(
              } else {
                  from_to_pairs
              };
@@ -93,7 +93,7 @@ index d048007..a1c4f42 100644
  
          let mut context = Context::new(controller.clone());
  
-@@ -270,6 +280,17 @@ async fn copy_or_move(
+@@ -283,6 +293,17 @@ async fn copy_or_move(
      .map_err(wrap_compio_spawn_error)?
  }
  
@@ -111,7 +111,7 @@ index d048007..a1c4f42 100644
  pub const SYNC_BATCH: usize = 64;
  
  /// Sync file descriptor wrappers to disk.
-@@ -1459,6 +1480,101 @@ mod tests {
+@@ -1472,6 +1493,101 @@ mod tests {
      use crate::app::{DialogPage, Message};
      use crate::fl;
  

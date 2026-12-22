@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sun, 13 Dec 2026 00:54:35 +0100
-Subject: [PATCH 15/33] Continue very long transfers without freezing, and
+Subject: [PATCH 15/34] Continue very long transfers without freezing, and
  clean up after continued moves
 
 - Read the log of a continued transfer where it runs, not in the window.
@@ -47,7 +47,7 @@ index 67f6807..7cc53b6 100644
      let (config_handler, config) = Config::load();
      let (state_handler, state) = State::load();
 diff --git a/src/operation/mod.rs b/src/operation/mod.rs
-index a2e7ab0..39a715d 100644
+index 8ca2dc9..62b20ea 100644
 --- a/src/operation/mod.rs
 +++ b/src/operation/mod.rs
 @@ -122,6 +122,12 @@ async fn copy_or_move(
