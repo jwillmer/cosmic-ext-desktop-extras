@@ -15,7 +15,7 @@ crashed leaves its pid file behind, so no file event reports it.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/cosmic-app-list/src/app.rs b/cosmic-app-list/src/app.rs
-index 4e0f3adb..6f94df07 100755
+index dc60cf18..bd01e42f 100755
 --- a/cosmic-app-list/src/app.rs
 +++ b/cosmic-app-list/src/app.rs
 @@ -421,7 +421,7 @@ pub enum Message {
@@ -36,7 +36,7 @@ index 4e0f3adb..6f94df07 100755
          }
  
          Task::none()
-@@ -2406,7 +2406,7 @@ impl cosmic::Application for CosmicAppList {
+@@ -2407,7 +2407,7 @@ impl cosmic::Application for CosmicAppList {
                  }
                  Message::ConfigUpdated(u.config)
              }),

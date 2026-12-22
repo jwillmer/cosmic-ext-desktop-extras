@@ -64,7 +64,7 @@ index 10fe0ca..12dee39 100644
              section,
          ));
 diff --git a/cosmic-panel-bin/src/space/panel_space.rs b/cosmic-panel-bin/src/space/panel_space.rs
-index fc1e57e..dd2ecbf 100644
+index e9e5731..e5fc4cd 100644
 --- a/cosmic-panel-bin/src/space/panel_space.rs
 +++ b/cosmic-panel-bin/src/space/panel_space.rs
 @@ -14,7 +14,7 @@ use crate::iced::elements::{PanelSpaceElement, PopupMappedInternal};
@@ -76,7 +76,7 @@ index fc1e57e..dd2ecbf 100644
  use crate::xdg_shell_wrapper::server::handlers::panel_applet::{AppletSettings, PanelSettings};
  use crate::xdg_shell_wrapper::server_state::{ServerFocus, ServerPtrFocus};
  use crate::xdg_shell_wrapper::shared_state::GlobalState;
-@@ -2617,13 +2617,9 @@ impl PanelSpace {
+@@ -2629,13 +2629,9 @@ impl PanelSpace {
              )
          });
  

@@ -5,7 +5,7 @@ Subject: [PATCH 05/50] app-list: hide apps that have a window in the taskbar
 
 
 diff --git a/cosmic-app-list/src/app.rs b/cosmic-app-list/src/app.rs
-index f9eeaa46..4e0f3adb 100755
+index aa2922b1..dc60cf18 100755
 --- a/cosmic-app-list/src/app.rs
 +++ b/cosmic-app-list/src/app.rs
 @@ -1,6 +1,7 @@
@@ -275,7 +275,7 @@ index f9eeaa46..4e0f3adb 100755
              let suggested_size = self.core.applet.suggested_size(false);
              content = content.width(suggested_size.0).height(suggested_size.1);
          }
-@@ -2254,18 +2215,16 @@ impl cosmic::Application for CosmicAppList {
+@@ -2255,18 +2216,16 @@ impl cosmic::Application for CosmicAppList {
                          self.is_on_current_monitor_and_workspace(toplevel_info)
                      })
                  })
@@ -299,7 +299,7 @@ index f9eeaa46..4e0f3adb 100755
                  .map(|dock_item| {
                      let filtered_is_focused = dock_item
                          .toplevels
-@@ -2345,34 +2304,10 @@ impl cosmic::Application for CosmicAppList {
+@@ -2346,34 +2305,10 @@ impl cosmic::Application for CosmicAppList {
              let dot_radius = theme.cosmic().radius_xs();
              // show the overflow popup for favorites list
  
@@ -338,7 +338,7 @@ index f9eeaa46..4e0f3adb 100755
                  .map(|dock_item| {
                      let filtered_is_focused = dock_item
                          .toplevels
-@@ -2471,6 +2406,7 @@ impl cosmic::Application for CosmicAppList {
+@@ -2472,6 +2407,7 @@ impl cosmic::Application for CosmicAppList {
                  }
                  Message::ConfigUpdated(u.config)
              }),
@@ -346,7 +346,7 @@ index f9eeaa46..4e0f3adb 100755
          ])
      }
  
-@@ -2521,3 +2457,33 @@ impl AsMimeTypes for DndPathBuf {
+@@ -2522,3 +2458,33 @@ impl AsMimeTypes for DndPathBuf {
          Some(Cow::Owned(self.0.to_str()?.as_bytes().to_vec()))
      }
  }

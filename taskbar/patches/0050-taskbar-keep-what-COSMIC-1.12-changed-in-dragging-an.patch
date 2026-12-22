@@ -8,7 +8,7 @@ A pinned app that is dragged shows once, at the mouse. The minimize applet
 exits when its Wayland thread ends, so that the panel starts it again.
 
 diff --git a/cosmic-app-list/src/app.rs b/cosmic-app-list/src/app.rs
-index 5fd32b6f..48313219 100755
+index d1d64b9f..d24d4f66 100755
 --- a/cosmic-app-list/src/app.rs
 +++ b/cosmic-app-list/src/app.rs
 @@ -1124,7 +1124,7 @@ impl cosmic::Application for CosmicAppList {

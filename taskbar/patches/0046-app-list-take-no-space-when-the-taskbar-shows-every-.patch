@@ -18,7 +18,7 @@ upstream's icon.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/cosmic-app-list/src/app.rs b/cosmic-app-list/src/app.rs
-index 6f94df07..5fd32b6f 100755
+index bd01e42f..d1d64b9f 100755
 --- a/cosmic-app-list/src/app.rs
 +++ b/cosmic-app-list/src/app.rs
 @@ -1921,12 +1921,16 @@ impl cosmic::Application for CosmicAppList {
