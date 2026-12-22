@@ -2802,10 +2802,10 @@ index 0000000..a64f97e
 +}
 diff --git a/src/md_shortcuts.rs b/src/md_shortcuts.rs
 new file mode 100644
-index 0000000..c2d6b70
+index 0000000..089adb7
 --- /dev/null
 +++ b/src/md_shortcuts.rs
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,275 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +
 +//! The Markdown shortcuts panel: every key that writes Markdown, grouped by what it edits, in the
@@ -2814,7 +2814,6 @@ index 0000000..c2d6b70
 +
 +use cosmic::{
 +    Element,
-+    app::context_drawer,
 +    iced::{Alignment, Color, Length, widget::text},
 +    theme, widget,
 +};
@@ -2982,13 +2981,13 @@ index 0000000..c2d6b70
 +}
 +
 +/// The context drawer page with the Markdown shortcuts.
-+pub fn drawer(config: &Config) -> context_drawer::ContextDrawer<'static, Message> {
++pub fn drawer(config: &Config) -> widget::ContextDrawer<'static, Message> {
 +    let mut hint = fl!("md-shortcuts-hint");
 +    if config.vim_bindings {
 +        hint = format!("{hint} {}", fl!("md-shortcuts-vim"));
 +    }
 +    let space = cosmic::theme::spacing();
-+    context_drawer::context_drawer(
++    widget::context_drawer(
 +        content(config),
 +        Message::ToggleContextPage(ContextPage::MarkdownShortcuts),
 +    )

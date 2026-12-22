@@ -169,8 +169,8 @@ dialog and the file opens at once; a folder opens in the dialog. Quotes, a `~` a
 are fine. In the Save dialog, Ctrl+V never saves: it goes to the folder and fills in the file name.
 Anything that is not an existing path lands in the location field to fix by hand.
 
-**Sidebar width:** drag the right edge of the sidebar with the project files to make it wider or
-narrower. The session keeps the width.
+**Sidebar width:** drag the right edge of the sidebar with the project files to make it wider (up to
+280 px) or narrower. The session keeps the width.
 
 **Two views:** View > Views > Move to other view or Clone to other view shows two tabs side by side, each
 view with its own tab bar; an accent line marks the active one. Drag the divider to resize them, or

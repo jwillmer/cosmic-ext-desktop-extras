@@ -1198,7 +1198,7 @@ index 0000000..4dd4d4b
 +}
 diff --git a/src/shell.rs b/src/shell.rs
 new file mode 100644
-index 0000000..9bfc87e
+index 0000000..d985802
 --- /dev/null
 +++ b/src/shell.rs
 @@ -0,0 +1,147 @@
@@ -1213,10 +1213,10 @@ index 0000000..9bfc87e
 +
 +use cosmic::{
 +    Application, Element, action,
-+    app::{Core, Task, context_drawer},
++    app::{Core, Task},
 +    dbus_activation, executor,
 +    iced::{Subscription, window},
-+    widget::nav_bar,
++    widget::{self, nav_bar},
 +};
 +
 +use crate::{App, Flags, Message};
@@ -1259,7 +1259,7 @@ index 0000000..9bfc87e
 +        (Self(app), task)
 +    }
 +
-+    fn nav_bar(&self) -> Option<Element<'_, action::Action<Self::Message>>> {
++    fn nav_bar(&self) -> Element<'_, action::Action<Self::Message>> {
 +        self.0.nav_bar()
 +    }
 +
@@ -1295,7 +1295,7 @@ index 0000000..9bfc87e
 +        self.0.update(message)
 +    }
 +
-+    fn context_drawer(&self) -> Option<context_drawer::ContextDrawer<'_, Message>> {
++    fn context_drawer(&self) -> widget::ContextDrawer<'_, Message> {
 +        self.0.context_drawer()
 +    }
 +

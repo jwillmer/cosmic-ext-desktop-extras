@@ -117,7 +117,8 @@ same key press then also cancelled the dialog.
 ## Sidebar width
 
 The sidebar with the project files can be made wider or narrower: drag its right edge (a resize
-pointer shows there). It keeps at least 160 px and at most half the window; a smaller window
+pointer shows there). It keeps at least 160 px and at most half the window, and at most 280 px since
+libcosmic of COSMIC 1.12 caps the app sidebar there (from cosmic-edit 6af0502 on); a smaller window
 narrows it without losing the chosen width. Until it is dragged, the sidebar keeps the upstream
 width (as wide as its items, at most 280 px). The session keeps the width (with "Restore previous
 session" on). A narrow window, where the sidebar covers the whole window, has no resize

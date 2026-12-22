@@ -470,7 +470,7 @@ index 0e2032f..8acd1e2 100644
      key_binds
  }
 diff --git a/src/main.rs b/src/main.rs
-index d73fdce..c5f890b 100644
+index 2fadd3b..f04911e 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -16,16 +16,16 @@ use cosmic::{
@@ -927,7 +927,7 @@ index d73fdce..c5f890b 100644
      }
  
      fn update_focus(&self) -> Task<Message> {
--        if self.core.window.show_context {
+-        if self.core.show_context() {
 +        if self.context_page_modal() {
              match self.context_page {
                  ContextPage::ProjectSearch if self.project_search_has_focus => {
@@ -963,7 +963,7 @@ index d73fdce..c5f890b 100644
          ])
      }
  
-@@ -1370,7 +1607,16 @@ impl App {
+@@ -1367,7 +1604,16 @@ impl App {
                          }),
                      ),
                  )
@@ -980,7 +980,7 @@ index d73fdce..c5f890b 100644
              widget::settings::section()
                  .title(fl!("keyboard-shortcuts"))
                  .add(
-@@ -1476,6 +1722,7 @@ impl Application for App {
+@@ -1473,6 +1719,7 @@ impl Application for App {
                  ),
              ]);
  
@@ -988,7 +988,7 @@ index d73fdce..c5f890b 100644
          let mut app = App {
              core,
              about,
-@@ -1497,13 +1744,27 @@ impl Application for App {
+@@ -1494,13 +1741,27 @@ impl Application for App {
              text_box_id: widget::Id::unique(),
              auto_scroll: None,
              dialog_opt: None,
@@ -1016,7 +1016,7 @@ index d73fdce..c5f890b 100644
              projects: Vec::new(),
              project_search_id: widget::Id::unique(),
              project_search_value: String::new(),
-@@ -1511,10 +1772,19 @@ impl Application for App {
+@@ -1508,10 +1769,19 @@ impl Application for App {
              project_search_has_focus: false,
              watcher_opt: None,
              modifiers: Modifiers::empty(),
@@ -1036,7 +1036,7 @@ index d73fdce..c5f890b 100644
          for arg in env::args().skip(1) {
              let path = PathBuf::from(arg);
              if path.is_dir() {
-@@ -1532,7 +1802,7 @@ impl Application for App {
+@@ -1529,7 +1799,7 @@ impl Application for App {
          }
  
          //TODO: try update_config here? It breaks loading system theme by default
@@ -1045,31 +1045,32 @@ index d73fdce..c5f890b 100644
          (app, command)
      }
  
-@@ -1551,7 +1821,7 @@ impl Application for App {
+@@ -1542,7 +1812,7 @@ impl Application for App {
              ..
          } = self.core().system_theme().cosmic().spacing;
  
--        let mut nav = segmented_button::vertical(nav_model)
-+        let nav = segmented_button::vertical(nav_model)
+-        let mut nav = segmented_button::vertical(&self.nav_model)
++        let nav = segmented_button::vertical(&self.nav_model)
              .button_height(space_xxxs + 20 /* line height */ + space_xxxs)
              .button_padding([space_s, space_xxxs, space_s, space_xxxs])
              .button_spacing(space_xxxs)
-@@ -1562,13 +1832,48 @@ impl Application for App {
+@@ -1553,12 +1823,46 @@ impl Application for App {
              .padding(space_s)
              .width(Length::Shrink);
  
 -        if !self.core().is_condensed() {
 -            nav = nav.max_width(280);
 +        if self.core().is_condensed() {
-+            return Some(
-+                nav.apply(widget::scrollable)
-+                    .apply(widget::container)
-+                    .height(Length::Fill)
-+                    .class(theme::Container::custom(nav_bar::nav_bar_style))
-+                    .into(),
-+            );
++            return nav
++                .apply(widget::scrollable)
++                .apply(widget::container)
++                .height(Length::Fill)
++                .class(theme::Container::custom(nav_bar::nav_bar_style))
++                .into();
          }
  
+-        nav.apply(widget::scrollable)
+-            .apply(widget::container)
 +        // The strip to drag the width by takes the place of the right padding, so the sidebar
 +        // looks the same. A dragged width fills the sidebar; otherwise it is as wide as its
 +        // items, at most 280 px.
@@ -1099,33 +1100,30 @@ index d73fdce..c5f890b 100644
 +            .push(handle)
 +            .height(Length::Fill);
 +
-         Some(
--            nav.apply(widget::scrollable)
--                .apply(widget::container)
-+            row.apply(widget::container)
-+                .width(width.map_or(Length::Shrink, Length::Fixed))
-                 .height(Length::Fill)
-                 .class(theme::Container::custom(nav_bar::nav_bar_style))
-                 .into(),
-@@ -1590,12 +1895,13 @@ impl Application for App {
++        row.apply(widget::container)
++            .width(width.map_or(Length::Shrink, Length::Fixed))
+             .height(Length::Fill)
+             .class(theme::Container::custom(nav_bar::nav_bar_style))
+             .into()
+@@ -1579,12 +1883,13 @@ impl Application for App {
  
      //TODO: currently the first escape unfocuses, and the second calls this function
      fn on_escape(&mut self) -> Task<Message> {
--        if self.core.window.show_context {
+-        if self.core.show_context() {
 +        if self.context_page_modal() {
              // Close context drawer if open
-             self.core.window.show_context = false;
+             self.core.set_show_context(false);
 -        } else if self.find_opt.is_some() {
 -            // Close find if open
 -            self.find_opt = None;
 +        } else if self.goto_line_opt.is_some() {
 +            self.goto_line_opt = None;
-+        } else if self.core.window.show_context {
-+            self.core.window.show_context = false;
++        } else if self.core.show_context() {
++            self.core.set_show_context(false);
          }
  
          // Focus correct widget
-@@ -1723,6 +2029,23 @@ impl Application for App {
+@@ -1712,6 +2017,23 @@ impl Application for App {
  
                  Some(dialog.into())
              }
@@ -1149,7 +1147,7 @@ index d73fdce..c5f890b 100644
          }
      }
  
-@@ -1748,20 +2071,23 @@ impl Application for App {
+@@ -1737,20 +2059,23 @@ impl Application for App {
                  }
              };
          }
@@ -1181,7 +1179,7 @@ index d73fdce..c5f890b 100644
              }
              Message::Config(config) => {
                  if config != self.config {
-@@ -1821,24 +2147,45 @@ impl Application for App {
+@@ -1810,24 +2135,45 @@ impl Application for App {
              }
              Message::Copy => {
                  if let Some(Tab::Editor(tab)) = self.active_tab() {
@@ -1234,7 +1232,7 @@ index d73fdce..c5f890b 100644
                          return Task::batch([
                              clipboard::write(selection),
                              self.update(Message::TabChanged(self.tab_model.active())),
-@@ -1927,26 +2274,17 @@ impl Application for App {
+@@ -1916,26 +2262,17 @@ impl Application for App {
                  }
              }
              Message::Find(find_opt) => {
@@ -1269,7 +1267,7 @@ index d73fdce..c5f890b 100644
                  // Focus correct input
                  return self.update_focus();
              }
-@@ -1960,9 +2298,20 @@ impl Application for App {
+@@ -1949,9 +2286,20 @@ impl Application for App {
                  {
                      //TODO: do not compile find regex on every search?
                      match self.config.find_regex(&self.find_search_value) {
@@ -1293,7 +1291,7 @@ index d73fdce..c5f890b 100644
                          Err(err) => {
                              //TODO: put regex error in find box
                              log::warn!(
-@@ -1983,9 +2332,20 @@ impl Application for App {
+@@ -1972,9 +2320,20 @@ impl Application for App {
                  {
                      //TODO: do not compile find regex on every search?
                      match self.config.find_regex(&self.find_search_value) {
@@ -1317,7 +1315,7 @@ index d73fdce..c5f890b 100644
                          Err(err) => {
                              //TODO: put regex error in find box
                              log::warn!(
-@@ -2007,12 +2367,24 @@ impl Application for App {
+@@ -1996,12 +2355,24 @@ impl Application for App {
                      //TODO: do not compile find regex on every search?
                      match self.config.find_regex(&self.find_search_value) {
                          Ok(regex) => {
@@ -1348,7 +1346,7 @@ index d73fdce..c5f890b 100644
                              return self.update(Message::TabChanged(self.tab_model.active()));
                          }
                          Err(err) => {
-@@ -2036,12 +2408,30 @@ impl Application for App {
+@@ -2025,12 +2396,30 @@ impl Application for App {
                      //TODO: do not compile find regex on every search?
                      match self.config.find_regex(&self.find_search_value) {
                          Ok(regex) => {
@@ -1384,7 +1382,7 @@ index d73fdce..c5f890b 100644
                              return self.update(Message::TabChanged(self.tab_model.active()));
                          }
                          Err(err) => {
-@@ -2063,6 +2453,7 @@ impl Application for App {
+@@ -2052,6 +2441,7 @@ impl Application for App {
              }
              Message::FindSearchValueChanged(value) => {
                  self.find_search_value = value;
@@ -1392,7 +1390,7 @@ index d73fdce..c5f890b 100644
              }
              Message::FindUseRegex(find_use_regex) => {
                  config_set!(find_use_regex, find_use_regex);
-@@ -2079,6 +2470,10 @@ impl Application for App {
+@@ -2068,6 +2458,10 @@ impl Application for App {
                          has_focus,
                      };
                  }
@@ -1403,7 +1401,7 @@ index d73fdce..c5f890b 100644
                  if !has_focus {
                      self.project_search_has_focus = false;
                      return self.update_focus();
-@@ -2149,12 +2544,42 @@ impl Application for App {
+@@ -2138,12 +2532,42 @@ impl Application for App {
                      |x| x,
                  );
              }
@@ -1448,7 +1446,7 @@ index d73fdce..c5f890b 100644
              }
              Message::LaunchUrl(url) => match open::that_detached(&url) {
                  Ok(()) => {}
-@@ -2172,7 +2597,12 @@ impl Application for App {
+@@ -2161,7 +2585,12 @@ impl Application for App {
              Message::NewWindow => {
                  //TODO: support multi-window in winit
                  match env::current_exe() {
@@ -1462,7 +1460,7 @@ index d73fdce..c5f890b 100644
                          Ok(_child) => {}
                          Err(err) => {
                              log::error!("failed to execute {:?}: {}", exe, err);
-@@ -2187,29 +2617,21 @@ impl Application for App {
+@@ -2176,29 +2605,21 @@ impl Application for App {
                  // Do nothing
              }
              Message::NotifyEvent(event) => {
@@ -1499,7 +1497,7 @@ index d73fdce..c5f890b 100644
                  }
  
                  // Reload folders that changed
-@@ -2367,6 +2789,7 @@ impl Application for App {
+@@ -2355,6 +2776,7 @@ impl Application for App {
                      for entity in self.tab_model.iter() {
                          if let Some(Tab::GitDiff(other_tab)) = self.tab_model.data::<Tab>(entity)
                              && other_tab.diff.path == diff.path
@@ -1507,7 +1505,7 @@ index d73fdce..c5f890b 100644
                          {
                              close.push(entity);
                          }
-@@ -2399,7 +2822,11 @@ impl Application for App {
+@@ -2387,7 +2809,11 @@ impl Application for App {
                  );
                  let icon =
                      icon::icon(mime_icon(mime_for_path(&diff.path, None, false), 16)).size(16);
@@ -1520,7 +1518,7 @@ index d73fdce..c5f890b 100644
                  self.tab_model
                      .insert()
                      .text(tab.title())
-@@ -2490,9 +2917,22 @@ impl Application for App {
+@@ -2478,9 +2904,22 @@ impl Application for App {
                  if let Some(Tab::Editor(tab)) = self.active_tab() {
                      {
                          let mut editor = tab.editor.lock().unwrap();
@@ -1546,7 +1544,7 @@ index d73fdce..c5f890b 100644
                      }
                      return self.update(Message::TabChanged(self.tab_model.active()));
                  }
-@@ -2585,6 +3025,7 @@ impl Application for App {
+@@ -2573,6 +3012,7 @@ impl Application for App {
                  if let Some(Tab::Editor(tab)) = self.active_tab() {
                      {
                          let mut editor = tab.editor.lock().unwrap();
@@ -1554,7 +1552,7 @@ index d73fdce..c5f890b 100644
                          editor.redo();
                      }
  
-@@ -2599,10 +3040,9 @@ impl Application for App {
+@@ -2587,10 +3027,9 @@ impl Application for App {
                  _ = self.tab_model.reorder(dragged, target, position);
              }
              Message::RevertAllChanges => {
@@ -1568,7 +1566,7 @@ index d73fdce..c5f890b 100644
                  }
              }
              Message::Save(entity_opt) => {
-@@ -2626,7 +3066,7 @@ impl Application for App {
+@@ -2614,7 +3053,7 @@ impl Application for App {
                  if let Some(title) = title_opt {
                      self.tab_model.text_set(self.tab_model.active(), title);
                  }
@@ -1577,7 +1575,7 @@ index d73fdce..c5f890b 100644
              }
              Message::SaveAll => {
                  let entities: Vec<_> = self.tab_model.iter().collect();
-@@ -2645,7 +3085,10 @@ impl Application for App {
+@@ -2633,7 +3072,10 @@ impl Application for App {
                          }
                      }
                  }
@@ -1589,7 +1587,7 @@ index d73fdce..c5f890b 100644
              }
              Message::SaveAsDialog(entity_opt) => {
                  if self.dialog_opt.is_none() {
-@@ -2659,7 +3102,7 @@ impl Application for App {
+@@ -2647,7 +3089,7 @@ impl Application for App {
                                      .unwrap_or(String::new()),
                                  path.parent().map(|x| x.to_path_buf()),
                              ),
@@ -1598,7 +1596,7 @@ index d73fdce..c5f890b 100644
                          };
                          let mut settings =
                              DialogSettings::new().kind(DialogKind::SaveFile { filename });
-@@ -2678,14 +3121,20 @@ impl Application for App {
+@@ -2666,14 +3108,20 @@ impl Application for App {
              Message::SaveAsResult(entity, result) => {
                  self.dialog_opt = None;
                  match result {
@@ -1621,7 +1619,7 @@ index d73fdce..c5f890b 100644
                                  if let Some(path) = tab.path_opt.clone()
                                      && let Ok(canonical) = fs::canonicalize(&path)
                                  {
-@@ -2695,7 +3144,10 @@ impl Application for App {
+@@ -2683,7 +3131,10 @@ impl Application for App {
                              if let Some(title) = title_opt {
                                  self.tab_model.text_set(entity, title);
                              }
@@ -1633,7 +1631,7 @@ index d73fdce..c5f890b 100644
                          }
                      }
                  }
-@@ -2703,6 +3155,7 @@ impl Application for App {
+@@ -2691,6 +3142,7 @@ impl Application for App {
              Message::SelectAll => {
                  if let Some(Tab::Editor(tab)) = self.active_tab_mut() {
                      let mut editor = tab.editor.lock().unwrap();
@@ -1641,7 +1639,7 @@ index d73fdce..c5f890b 100644
  
                      // Set cursor to lowest possible value
                      editor.set_cursor(Cursor::new(0, 0));
-@@ -2716,16 +3169,7 @@ impl Application for App {
+@@ -2704,16 +3156,7 @@ impl Application for App {
                      editor.set_selection(selection);
                  }
              }
@@ -1659,7 +1657,7 @@ index d73fdce..c5f890b 100644
              Message::Surface(a) => {
                  return cosmic::task::message(cosmic::Action::Surface(a));
              }
-@@ -2752,11 +3196,13 @@ impl Application for App {
+@@ -2740,11 +3183,13 @@ impl Application for App {
                  }
  
                  self.tab_model.activate(entity);
@@ -1675,7 +1673,7 @@ index d73fdce..c5f890b 100644
                  // Indices 1 to 8 jumps to tabs 1-8 while 9 jumps to the last
                  let pos = if pos >= 8 || pos > len - 1 {
                      len - 1
-@@ -2764,13 +3210,20 @@ impl Application for App {
+@@ -2752,13 +3197,20 @@ impl Application for App {
                      pos % len
                  };
  
@@ -1698,7 +1696,7 @@ index d73fdce..c5f890b 100644
                      let mut title = tab.title();
                      //TODO: better way of adding change indicator
                      if tab.changed() {
-@@ -2778,8 +3231,18 @@ impl Application for App {
+@@ -2766,8 +3218,18 @@ impl Application for App {
                      }
                      self.tab_model.text_set(entity, title);
                  }
@@ -1717,7 +1715,7 @@ index d73fdce..c5f890b 100644
                  match self.tab_model.data_mut::<Tab>(entity) {
                      // Only match a changed editor tab...
                      Some(Tab::Editor(tab)) if tab.changed() => {
-@@ -2805,8 +3268,16 @@ impl Application for App {
+@@ -2793,8 +3255,16 @@ impl Application for App {
                  }
              }
              Message::TabCloseForce(entity) => {
@@ -1735,7 +1733,7 @@ index d73fdce..c5f890b 100644
                      && let Some(position) = self.tab_model.position(entity)
                  {
                      if position > 0 {
-@@ -2820,8 +3291,9 @@ impl Application for App {
+@@ -2808,8 +3278,9 @@ impl Application for App {
                  self.tab_model.remove(entity);
                  self.update_watcher();
  
@@ -1747,7 +1745,7 @@ index d73fdce..c5f890b 100644
                      return self.update(Message::QuitForce);
                  }
  
-@@ -2847,27 +3319,30 @@ impl Application for App {
+@@ -2835,27 +3306,30 @@ impl Application for App {
                  }
              }
              Message::TabNext => {
@@ -1791,7 +1789,7 @@ index d73fdce..c5f890b 100644
                  if let Some(entity) = entity {
                      return self.update(Message::TabActivate(entity));
                  }
-@@ -2940,9 +3415,12 @@ impl Application for App {
+@@ -2927,9 +3401,12 @@ impl Application for App {
                  return self.update_config();
              }
              Message::Undo => {
@@ -1804,12 +1802,12 @@ index d73fdce..c5f890b 100644
                          editor.undo();
                      }
  
-@@ -2996,12 +3474,25 @@ impl Application for App {
+@@ -2983,12 +3460,25 @@ impl Application for App {
              }
              Message::Focus(window_id) => {
                  if Some(window_id) == self.core.main_window_id() {
 -                    // focus the text box if context page is not shown
--                    if !self.core.window.show_context {
+-                    if !self.core.show_context() {
 +                    // Back from another app: check the files on screen, in case the watcher
 +                    // missed a change (network and NTFS drives do not always report them)
 +                    let shown = match &self.split {
@@ -1832,15 +1830,15 @@ index d73fdce..c5f890b 100644
          }
  
          Task::none()
-@@ -3028,6 +3519,7 @@ impl Application for App {
+@@ -3010,6 +3500,7 @@ impl Application for App {
                  Message::ToggleContextPage(ContextPage::GitManagement),
              )
              .title(fl!("git-management")),
 +            ContextPage::MarkdownShortcuts => md_shortcuts::drawer(&self.config),
-             ContextPage::ProjectSearch => context_drawer::context_drawer(
+             ContextPage::ProjectSearch => widget::context_drawer(
                  self.project_search(),
                  Message::ToggleContextPage(ContextPage::ProjectSearch),
-@@ -3047,6 +3539,11 @@ impl Application for App {
+@@ -3029,6 +3520,11 @@ impl Application for App {
              Some(Tab::GitDiff(_)) => false,
              None => false,
          };
@@ -1852,7 +1850,7 @@ index d73fdce..c5f890b 100644
  
          vec![menu_bar(
              &self.core,
-@@ -3055,9 +3552,22 @@ impl Application for App {
+@@ -3037,9 +3533,22 @@ impl Application for App {
              &self.key_binds,
              &self.projects,
              has_selection,
@@ -1875,7 +1873,7 @@ index d73fdce..c5f890b 100644
      fn view(&self) -> Element<'_, Message> {
          let cosmic_theme::Spacing {
              space_none,
-@@ -3067,269 +3577,12 @@ impl Application for App {
+@@ -3049,269 +3558,12 @@ impl Application for App {
  
          let mut tab_column = widget::column::with_capacity(3).padding([space_none, space_xxs]);
  
@@ -2150,7 +2148,7 @@ index d73fdce..c5f890b 100644
  
          let content: Element<_> = tab_column.into();
  
-@@ -3339,6 +3592,9 @@ impl Application for App {
+@@ -3321,6 +3573,9 @@ impl Application for App {
      }
  
      fn view_window(&self, window_id: window::Id) -> Element<'_, Message> {
@@ -2160,7 +2158,7 @@ index d73fdce..c5f890b 100644
          match &self.dialog_opt {
              Some(dialog) => dialog.view(window_id),
              None => widget::text("Unknown window ID").into(),
-@@ -3357,15 +3613,43 @@ impl Application for App {
+@@ -3339,15 +3594,43 @@ impl Application for App {
                      modifiers,
                      physical_key,
                      key,
@@ -2206,7 +2204,7 @@ index d73fdce..c5f890b 100644
                  event::Event::Window(window::Event::CloseRequested) => {
                      Some(Message::CloseWindow(window_id))
                  }
-@@ -3481,28 +3765,18 @@ impl Application for App {
+@@ -3463,28 +3746,18 @@ impl Application for App {
              },
          ];
  

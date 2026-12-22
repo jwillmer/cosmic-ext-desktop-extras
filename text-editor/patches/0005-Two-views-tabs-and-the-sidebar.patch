@@ -9,7 +9,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/src/app_focus.rs b/src/app_focus.rs
 new file mode 100644
-index 0000000..d1cfd8d
+index 0000000..c36924a
 --- /dev/null
 +++ b/src/app_focus.rs
 @@ -0,0 +1,20 @@
@@ -30,7 +30,7 @@ index 0000000..d1cfd8d
 +
 +    /// Whether an open context drawer page takes the focus and the typed keys from the editor.
 +    pub(crate) fn context_page_modal(&self) -> bool {
-+        self.core.window.show_context && self.context_page.modal()
++        self.core.show_context() && self.context_page.modal()
 +    }
 +}
 diff --git a/src/app_tabs.rs b/src/app_tabs.rs
