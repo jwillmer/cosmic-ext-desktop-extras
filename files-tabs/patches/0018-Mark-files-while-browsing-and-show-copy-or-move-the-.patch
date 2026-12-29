@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Mon, 14 Dec 2026 12:47:06 +0100
-Subject: [PATCH 18/34] Mark files while browsing, and show, copy or move the
+Subject: [PATCH 18/35] Mark files while browsing, and show, copy or move the
  marked ones
 
 
@@ -54,7 +54,7 @@ index 40500ab..4cd9e05 100644
 +show-only-marked = Show only marked
 +clear-marks = Clear marks
 diff --git a/src/app.rs b/src/app.rs
-index d798cb2..61ca81e 100644
+index 9432916..797252b 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -138,6 +138,7 @@ pub enum Action {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Mon, 14 Dec 2026 13:11:22 +0100
-Subject: [PATCH 19/34] Ask before files that are moved together replace each
+Subject: [PATCH 19/35] Ask before files that are moved together replace each
  other
 
 Files of the same name from several folders, for example search results, were renamed at the same time
@@ -12,10 +12,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01BLrpLkndwxKjd3B6EqWDmv
 
 diff --git a/src/app.rs b/src/app.rs
-index 61ca81e..54503ca 100644
+index 797252b..62bd288 100644
 --- a/src/app.rs
 +++ b/src/app.rs
-@@ -6900,8 +6900,17 @@ impl Application for App {
+@@ -6901,8 +6901,17 @@ impl Application for App {
                              )),
                          )
                          .tertiary_action(
@@ -35,7 +35,7 @@ index 61ca81e..54503ca 100644
                          )
                  } else {
                      dialog
-@@ -6911,7 +6920,7 @@ impl Application for App {
+@@ -6912,7 +6921,7 @@ impl Application for App {
                          )
                          .tertiary_action(
                              widget::button::text(fl!("keep-both"))

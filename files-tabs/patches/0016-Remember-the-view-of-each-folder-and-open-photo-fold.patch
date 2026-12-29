@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Mon, 14 Dec 2026 11:53:15 +0100
-Subject: [PATCH 16/34] Remember the view of each folder and open photo folders
+Subject: [PATCH 16/35] Remember the view of each folder and open photo folders
  as a large grid
 
 
@@ -38,7 +38,7 @@ index ac43b24..6109e66 100644
  list-directories-first = List directories first
  gallery-preview = Gallery preview
 diff --git a/src/app.rs b/src/app.rs
-index 3ce9f6b..42bf60a 100644
+index d94fb50..c4ef4af 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -5,7 +5,7 @@ use crate::scan::has_recents;
@@ -382,7 +382,7 @@ index 3ce9f6b..42bf60a 100644
              Message::DndEnterNav(entity) => {
                  if let Some(location) = self.nav_model.data::<Location>(entity) {
                      self.nav_dnd_hover = Some((location.clone(), Instant::now()));
-@@ -6913,6 +7066,7 @@ impl Application for App {
+@@ -6914,6 +7067,7 @@ impl Application for App {
              &self.core,
              self.tab_model.active_data::<Tab>(),
              &self.config,

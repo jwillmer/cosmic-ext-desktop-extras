@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 16:15:38 +0100
-Subject: [PATCH 03/34] Run long file operations one after the other
+Subject: [PATCH 03/35] Run long file operations one after the other
 
 Copies, moves between file systems, compressing and extracting wait for their turn instead of
 running at once. A waiting operation can be started by hand or cancelled.
@@ -33,7 +33,7 @@ index 4400c08..3b34de3 100644
  complete = Complete
  compressing = Compressing {$items} {$items ->
 diff --git a/src/app.rs b/src/app.rs
-index 14e2140..3c07d99 100644
+index c2e5901..1a8544f 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -74,8 +74,8 @@ use crate::mounter::{
@@ -218,7 +218,7 @@ index 14e2140..3c07d99 100644
                          controller.unpause();
                      }
                  }
-@@ -6969,6 +7016,15 @@ impl Application for App {
+@@ -6970,6 +7017,15 @@ impl Application for App {
      }
  }
  

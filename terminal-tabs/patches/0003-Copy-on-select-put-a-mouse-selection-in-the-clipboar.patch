@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jens Willmer <info@jwillmer.de>
 Date: Fri, 27 Nov 2026 14:53:57 +0100
-Subject: [PATCH 3/3] Copy on select: put a mouse selection in the clipboard
+Subject: [PATCH 3/4] Copy on select: put a mouse selection in the clipboard
  too
 
 Off by default. On while ~/.config/term-tabs/copy-on-select exists
@@ -80,10 +80,10 @@ index 0000000..5e9ea59
 +    }
 +}
 diff --git a/src/main.rs b/src/main.rs
-index d045c59..d9db50e 100644
+index 9c060b1..3e446e2 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -83,6 +83,8 @@ mod dnd;
+@@ -86,6 +86,8 @@ mod dnd;
  
  mod tab_publisher;
  
@@ -92,7 +92,7 @@ index d045c59..d9db50e 100644
  use clap_lex::RawArgs;
  
  static ICON_CACHE: LazyLock<Mutex<IconCache>> = LazyLock::new(|| Mutex::new(IconCache::new()));
-@@ -2260,6 +2262,13 @@ impl Application for App {
+@@ -2246,6 +2248,13 @@ impl Application for App {
                          let terminal = terminal.lock().unwrap();
                          let term = terminal.term.lock();
                          if let Some(text) = term.selection_to_string() {

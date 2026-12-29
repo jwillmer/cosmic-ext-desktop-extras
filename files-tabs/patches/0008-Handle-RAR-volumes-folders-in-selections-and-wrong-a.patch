@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:11:55 +0100
-Subject: [PATCH 08/34] Handle RAR volumes, folders in selections and wrong
+Subject: [PATCH 08/35] Handle RAR volumes, folders in selections and wrong
  archive passwords
 
 Later RAR volumes are read with the first one. Items from different folders keep their folders in a
@@ -36,10 +36,10 @@ index f09d5b8..3d5c986 100644
  
  ## Empty Trash Dialog
 diff --git a/src/app.rs b/src/app.rs
-index 7303f76..a44258d 100644
+index 07dddc0..a5fc95d 100644
 --- a/src/app.rs
 +++ b/src/app.rs
-@@ -6042,28 +6042,37 @@ impl Application for App {
+@@ -6043,28 +6043,37 @@ impl Application for App {
                          widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
                      )
              }

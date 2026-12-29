@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Tue, 15 Dec 2026 12:13:49 +0100
-Subject: [PATCH 32/34] Open pictures from an archive in place
+Subject: [PATCH 32/35] Open pictures from an archive in place
 
 A picture opened from a browsed archive opened as a single copy, so the
 viewer saw no other pictures to go to. Pictures now open from the
@@ -9,7 +9,7 @@ archive itself. The archive stays mounted while the app showing them
 runs, also after leaving it in Files. Other files still open as copies.
 
 diff --git a/src/app.rs b/src/app.rs
-index b71f5b8..e91fba8 100644
+index a4e71d9..aa97611 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -464,6 +464,7 @@ pub enum Message {
@@ -229,7 +229,7 @@ index b71f5b8..e91fba8 100644
              Message::ParallelTransfers(parallel) => {
                  config_set!(parallel_transfers, parallel);
                  self.operation_queue.set_parallel(parallel);
-@@ -8167,6 +8241,18 @@ impl Application for App {
+@@ -8168,6 +8242,18 @@ impl Application for App {
                  })
          }));
  

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 23:20:02 +0100
-Subject: [PATCH 12/34] Say what failed in plain words, and keep lists short
+Subject: [PATCH 12/35] Say what failed in plain words, and keep lists short
  with many files
 
 
@@ -80,7 +80,7 @@ index bef9089..ac43b24 100644
  transfers-waiting = {$count} waiting
  one-at-a-time = One transfer at a time
 diff --git a/src/app.rs b/src/app.rs
-index 0cfa956..d496215 100644
+index 1b48248..5307a17 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -83,7 +83,7 @@ use crate::spawn_detached::spawn_detached;
@@ -311,7 +311,7 @@ index 0cfa956..d496215 100644
              children.push(section.into());
          }
  
-@@ -6026,36 +6090,22 @@ impl Application for App {
+@@ -6027,36 +6091,22 @@ impl Application for App {
                  .secondary_action(
                      widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
                  ),
@@ -359,7 +359,7 @@ index 0cfa956..d496215 100644
                      .icon(icon::from_name("dialog-question").size(64))
                      .primary_action(
                          widget::button::suggested(fl!("continue-transfer"))
-@@ -6065,27 +6115,7 @@ impl Application for App {
+@@ -6066,27 +6116,7 @@ impl Application for App {
                          widget::button::standard(fl!("later")).on_press(Message::DialogCancel),
                      )
              }
@@ -388,7 +388,7 @@ index 0cfa956..d496215 100644
              DialogPage::ExtractPassword { id, password } => {
                  let failed = self.failed_operations.get(id).map(|(op, ..)| op);
                  let mut dialog = widget::dialog().title(fl!("extract-password-required"));
-@@ -7472,6 +7502,29 @@ fn is_paused(pending: &BTreeMap<u64, (Operation, Controller)>) -> impl Fn(u64) -
+@@ -7473,6 +7503,29 @@ fn is_paused(pending: &BTreeMap<u64, (Operation, Controller)>) -> impl Fn(u64) -
  // Utilities to build a temporary file hierarchy for tests.
  //
  // Ideally, tests would use the cap-std crate which limits path traversal.

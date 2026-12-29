@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Tue, 15 Dec 2026 08:46:20 +0100
-Subject: [PATCH 26/34] Show archives in the path bar as folders and mount them
+Subject: [PATCH 26/35] Show archives in the path bar as folders and mount them
  again on Back
 
 Inside a browsed zip or tar archive, the path bar, the window title and
@@ -17,7 +17,7 @@ Folders and files inside an archive are not added to the sidebar or to
 recent files, since they are gone once the archive is unmounted.
 
 diff --git a/src/app.rs b/src/app.rs
-index 3417901..d80067a 100644
+index 6f821cc..75f3e8a 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -350,7 +350,13 @@ pub enum Message {

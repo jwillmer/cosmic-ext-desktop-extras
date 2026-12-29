@@ -1,13 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Tue, 22 Dec 2026 12:16:57 +0100
-Subject: [PATCH 34/34] Unmount archives left mounted after a crash
+Subject: [PATCH 34/35] Unmount archives left mounted after a crash
 
 At start, with no other Files process running, archive mounts that no process has a file or its
 working folder in are unmounted.
 
 diff --git a/src/app.rs b/src/app.rs
-index e91fba8..f9947a7 100644
+index aa97611..800abb6 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -465,6 +465,7 @@ pub enum Message {

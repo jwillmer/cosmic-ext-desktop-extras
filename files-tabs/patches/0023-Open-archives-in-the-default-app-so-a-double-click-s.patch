@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Tue, 15 Dec 2026 02:00:18 +0100
-Subject: [PATCH 23/34] Open archives in the default app, so a double click
+Subject: [PATCH 23/35] Open archives in the default app, so a double click
  shows what is inside
 
 Files opened its extract dialog for every archive and never asked the default
@@ -10,7 +10,7 @@ manager that can show the content and extract single files. Without a default
 app the extract dialog opens as before. Extract stays in the context menu.
 
 diff --git a/src/app.rs b/src/app.rs
-index e8c5f74..47f5ca7 100644
+index 0db9345..966ed27 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -859,8 +859,12 @@ impl App {

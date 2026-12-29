@@ -1,14 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:13:45 +0100
-Subject: [PATCH 09/34] Keep zip extraction inside its folder, ask again for
+Subject: [PATCH 09/35] Keep zip extraction inside its folder, ask again for
  passwords on retry
 
 A zip could bring a link and then write through it to any place. Failed operations do not keep
 their password, so a retry asks for it instead of running without one.
 
 diff --git a/src/app.rs b/src/app.rs
-index a44258d..6dc25fb 100644
+index a5fc95d..32cfa1c 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -1317,6 +1317,12 @@ impl App {

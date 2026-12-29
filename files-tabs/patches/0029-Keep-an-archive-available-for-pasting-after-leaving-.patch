@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Tue, 15 Dec 2026 09:14:07 +0100
-Subject: [PATCH 29/34] Keep an archive available for pasting after leaving it
+Subject: [PATCH 29/35] Keep an archive available for pasting after leaving it
 
 Files copied from a browsed archive could not be pasted once the archive
 was left, because leaving it unmounted it. An archive now stays mounted
@@ -12,7 +12,7 @@ the "Could not open as a folder" message shows.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/src/app.rs b/src/app.rs
-index 72b99f5..660301a 100644
+index 019457d..5a42f7d 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -361,6 +361,12 @@ pub enum Message {

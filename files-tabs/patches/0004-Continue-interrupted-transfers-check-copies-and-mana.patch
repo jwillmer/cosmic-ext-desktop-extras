@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 16:55:21 +0100
-Subject: [PATCH 04/34] Continue interrupted transfers, check copies and manage
+Subject: [PATCH 04/35] Continue interrupted transfers, check copies and manage
  the queue
 
 Copies and moves keep a journal and continue after a crash or reboot with the files that are
@@ -95,7 +95,7 @@ index 3b34de3..6a48965 100644
  complete = Complete
  compressing = Compressing {$items} {$items ->
 diff --git a/src/app.rs b/src/app.rs
-index 3c07d99..110195b 100644
+index 1a8544f..85bc2e5 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -73,9 +73,10 @@ use crate::mime_app::{self, MimeApp, MimeAppCache, MimeAppMatch};
@@ -665,7 +665,7 @@ index 3c07d99..110195b 100644
              Message::PendingPauseAll(pause) => {
                  for (id, (_, controller)) in &self.pending_operations {
                      if pause {
-@@ -5641,11 +5943,36 @@ impl Application for App {
+@@ -5642,11 +5944,36 @@ impl Application for App {
                      .title("Failed operation")
                      .body(format!("{operation:#?}\n{err}"))
                      .icon(icon::from_name("dialog-error").size(64))
@@ -703,7 +703,7 @@ index 3c07d99..110195b 100644
              DialogPage::FailedOperations(ids) => {
                  let errors: Vec<String> = ids
                      .iter()
-@@ -5660,8 +5987,10 @@ impl Application for App {
+@@ -5661,8 +5988,10 @@ impl Application for App {
                      .title("Failed operations")
                      .body(errors.join("\n\n"))
                      .icon(icon::from_name("dialog-error").size(64))
@@ -715,7 +715,7 @@ index 3c07d99..110195b 100644
                          widget::button::standard(fl!("cancel")).on_press(Message::DialogCancel),
                      )
              }
-@@ -6336,13 +6665,13 @@ impl Application for App {
+@@ -6337,13 +6666,13 @@ impl Application for App {
          let mut total_progress = 0.0;
          let mut count = 0;
          let mut all_paused = true;
@@ -731,7 +731,7 @@ index 3c07d99..110195b 100644
                      title = op.pending_text(progress, controller.state());
                  }
                  total_progress += progress;
-@@ -6359,7 +6688,11 @@ impl Application for App {
+@@ -6360,7 +6689,11 @@ impl Application for App {
          }
          let finished = count - running;
          total_progress /= count as f32;
@@ -744,7 +744,7 @@ index 3c07d99..110195b 100644
              if finished > 0 {
                  title = fl!(
                      "operations-running-finished",
-@@ -6915,6 +7248,13 @@ impl Application for App {
+@@ -6916,6 +7249,13 @@ impl Application for App {
                  })
          }));
  

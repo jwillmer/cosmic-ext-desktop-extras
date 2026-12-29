@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Tue, 15 Dec 2026 02:23:35 +0100
-Subject: [PATCH 24/34] Browse zip and tar archives like folders
+Subject: [PATCH 24/35] Browse zip and tar archives like folders
 
 Double-clicking a single zip or tar archive now mounts it read-only with
 the GVFS archive backend and opens it in the same tab, like a folder. Back
@@ -13,7 +13,7 @@ operation is running, and when it exits. Archive mounts are not listed in
 the sidebar.
 
 diff --git a/src/app.rs b/src/app.rs
-index 47f5ca7..6657fe3 100644
+index 966ed27..9266cc8 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -348,6 +348,9 @@ impl MenuAction for NavMenuAction {
@@ -223,7 +223,7 @@ index 47f5ca7..6657fe3 100644
                          tab::Command::OpenInNewTab(path) => {
                              commands.push(self.open_tab(Location::Path(path), false, None));
                          }
-@@ -5731,7 +5843,7 @@ impl Application for App {
+@@ -5732,7 +5844,7 @@ impl Application for App {
                          .and_then(Location::path_opt)
                          .cloned()
                      {

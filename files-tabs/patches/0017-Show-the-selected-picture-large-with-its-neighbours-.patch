@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Mon, 14 Dec 2026 12:41:57 +0100
-Subject: [PATCH 17/34] Show the selected picture large with its neighbours in
+Subject: [PATCH 17/35] Show the selected picture large with its neighbours in
  a strip, and turn photos upright
 
 
@@ -32,7 +32,7 @@ index 6109e66..40500ab 100644
  menu-about = About COSMIC Files...
  
 diff --git a/src/app.rs b/src/app.rs
-index 42bf60a..d798cb2 100644
+index c4ef4af..9432916 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -3286,8 +3286,7 @@ impl Application for App {
@@ -45,7 +45,7 @@ index 42bf60a..d798cb2 100644
          }
  
          // Close menus and context panes in order per message
-@@ -6091,16 +6090,6 @@ impl Application for App {
+@@ -6092,16 +6091,6 @@ impl Application for App {
      }
  
      fn dialog(&self) -> Option<Element<'_, Message>> {

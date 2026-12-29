@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: patchset <patchset@localhost>
 Date: Sat, 12 Dec 2026 17:03:40 +0100
-Subject: [PATCH 07/34] Create 7z archives
+Subject: [PATCH 07/35] Create 7z archives
 
 With compression level, password, hidden file names and split size. The archive is made in a hidden
 folder and moved when it is complete, so no existing file is changed and no partial one is left.
@@ -54,7 +54,7 @@ index 35bee2e..f09d5b8 100644
  copy-to-title = Select copy destination
  copy-to-button-label = Copy
 diff --git a/src/app.rs b/src/app.rs
-index d97caf4..7303f76 100644
+index 7ef9be8..07dddc0 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -78,6 +78,7 @@ use crate::operation::{
@@ -100,7 +100,7 @@ index d97caf4..7303f76 100644
              Self::Tgz => ".tgz",
              Self::Zip => ".zip",
          }
-@@ -5852,7 +5867,7 @@ impl Application for App {
+@@ -5853,7 +5868,7 @@ impl Application for App {
                      let extension = archive_type.extension();
                      let name = format!("{name}{extension}");
                      let path = to.join(&name);
@@ -109,7 +109,7 @@ index d97caf4..7303f76 100644
                          dialog =
                              dialog.tertiary_action(widget::text::body(fl!("file-already-exists")));
                          None
-@@ -5865,7 +5880,9 @@ impl Application for App {
+@@ -5866,7 +5881,9 @@ impl Application for App {
                  };
  
                  let archive_types = ArchiveType::all();
@@ -120,7 +120,7 @@ index d97caf4..7303f76 100644
                  dialog = dialog
                      .primary_action(
                          widget::button::suggested(fl!("create"))
-@@ -5894,11 +5911,11 @@ impl Application for App {
+@@ -5895,11 +5912,11 @@ impl Application for App {
                                      )
                                      .into(),
                                  Element::from(widget::dropdown(
@@ -134,7 +134,7 @@ index d97caf4..7303f76 100644
                                      Message::DialogUpdate(DialogPage::Compress {
                                          paths: paths.clone(),
                                          to: to.clone(),
-@@ -5915,7 +5932,7 @@ impl Application for App {
+@@ -5916,7 +5933,7 @@ impl Application for App {
                          .spacing(space_xxs),
                      );
  
@@ -143,7 +143,7 @@ index d97caf4..7303f76 100644
                      let password_unwrapped = password.clone().unwrap_or_default();
                      dialog = dialog.control(widget::column::with_children([
                          widget::text::body(fl!("password")).into(),
-@@ -5935,6 +5952,23 @@ impl Application for App {
+@@ -5936,6 +5953,23 @@ impl Application for App {
                      ]));
                  }
  
