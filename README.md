@@ -94,6 +94,9 @@ A code folder icon for your projects folder comes with it.
 
 [![COSMIC Files on the home folder: the standard folders with their icons, and projects with the code folder icon](docs/media/files-folder-icon.svg)](files-tabs/README.md#folder-icons)
 
+**Drag onto a tab.** Hold dragged files on another tab and it opens after 0.8 s (1.6 s in stock Files), so you
+can drop them into that folder.
+
 With the taskbar, each Files window also shows "2 tabs" or "14 items".
 
 Install: `./install.sh files-tabs` · [More about Files](files-tabs/README.md)

@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 29 Dec 2026 23:25:30 +0100
+Subject: [PATCH 35/35] Open a tab after 0.8 s of drag hover instead of 1.6 s
+
+Folders inside the view keep the 1.6 s spring-load delay; a tab is a small,
+deliberate target, so it opens sooner.
+
+diff --git a/src/app.rs b/src/app.rs
+index 800abb6..8bae266 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -86,6 +86,10 @@ use crate::trash::{Trash, TrashExt};
+ use crate::zoom::{zoom_in_view, zoom_out_view, zoom_to_default};
+ use crate::{FxOrderMap, context_action, fl, home_dir, menu, mime_icon, operation_list};
+ 
++/// How long a drag must rest on a tab before that tab opens, so files can be dropped into it.
++/// Shorter than [`HOVER_DURATION`] for folders: a tab is a small, deliberate target.
++const TAB_HOVER_DURATION: Duration = Duration::from_millis(800);
++
+ static PERMANENT_DELETE_BUTTON_ID: LazyLock<widget::Id> =
+     LazyLock::new(|| widget::Id::new("permanent-delete-button"));
+ 
+@@ -6278,7 +6282,7 @@ impl Application for App {
+             Message::DndEnterTab(entity, mimes) => {
+                 if mimes.iter().all(|m| m.as_str() != "x-cosmic-files/tab-dnd") {
+                     self.tab_dnd_hover = Some((entity, Instant::now()));
+-                    return Task::perform(tokio::time::sleep(HOVER_DURATION), move |()| {
++                    return Task::perform(tokio::time::sleep(TAB_HOVER_DURATION), move |()| {
+                         cosmic::Action::App(Message::DndHoverTabTimeout(entity))
+                     });
+                 }
+@@ -6319,7 +6323,7 @@ impl Application for App {
+                 if self
+                     .tab_dnd_hover
+                     .as_ref()
+-                    .is_some_and(|(e, i)| *e == entity && i.elapsed() >= HOVER_DURATION)
++                    .is_some_and(|(e, i)| *e == entity && i.elapsed() >= TAB_HOVER_DURATION)
+                 {
+                     self.tab_dnd_hover = None;
+                     return self.update(Message::TabActivate(entity));
