@@ -48,6 +48,9 @@ find the right one without switching to it. Minimized windows show their last pi
 
 [![Live preview of a window when hovering its taskbar item](docs/media/taskbar-preview.svg)](taskbar/README.md)
 
+**Drag a file into a covered window.** Hold the dragged file on that window's taskbar item for a moment: the
+window comes to the front, also when it is minimized, and you drop the file into it.
+
 **Move a window to another workspace.** Right-click it in the taskbar, pick "Move to workspace" and
 choose the target by name or number. No dragging through the workspace overview.
 

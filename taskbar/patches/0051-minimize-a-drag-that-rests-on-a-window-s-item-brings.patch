@@ -1,0 +1,300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Wed, 30 Dec 2026 00:46:12 +0100
+Subject: [PATCH 51/51] minimize: a drag that rests on a window's item brings
+ that window forward
+
+Hold a dragged file, link or text on a taskbar item for 0.3 s and its window
+comes to the front, also when it is minimized, so the drag can be dropped into
+it. A drop on the item itself does nothing: only "copy" is offered, so the app
+the drag came from never deletes anything.
+
+diff --git a/cosmic-applet-minimize/src/drag_hover.rs b/cosmic-applet-minimize/src/drag_hover.rs
+new file mode 100644
+index 00000000..7fa3979c
+--- /dev/null
++++ b/cosmic-applet-minimize/src/drag_hover.rs
+@@ -0,0 +1,116 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Something dragged from a window rests on a taskbar item: after a moment that window comes to
++//! the front, so the drag can go on and be dropped into it.
++
++use std::{borrow::Cow, time::Duration};
++
++/// How long a drag must rest on an item. Short enough to feel immediate, long enough that a drag
++/// across the taskbar does not raise every window it passes.
++pub const HOLD: Duration = Duration::from_millis(300);
++
++/// What can be dragged onto an item: files, links and text.
++pub fn mime_types() -> Vec<Cow<'static, str>> {
++    [
++        "text/uri-list",
++        "application/vnd.portal.filetransfer",
++        "x-special/gnome-copied-files",
++        "text/x-moz-url",
++        "text/html",
++        "text/plain;charset=utf-8",
++        "text/plain",
++        "UTF8_STRING",
++    ]
++    .into_iter()
++    .map(Cow::Borrowed)
++    .collect()
++}
++
++/// The item a drag rests on.
++#[derive(Debug)]
++pub struct DragHover<T> {
++    target: Option<T>,
++    /// Counts the entered items, so the timer of an item left (and entered again) does nothing.
++    count: u64,
++}
++
++impl<T> Default for DragHover<T> {
++    fn default() -> Self {
++        Self {
++            target: None,
++            count: 0,
++        }
++    }
++}
++
++impl<T: PartialEq> DragHover<T> {
++    /// The drag moved onto `target`: call [`Self::held`] with the returned number after [`HOLD`].
++    pub fn enter(&mut self, target: T) -> u64 {
++        self.target = Some(target);
++        self.count += 1;
++        self.count
++    }
++
++    /// The drag left `target`, or was dropped on it.
++    pub fn leave(&mut self, target: &T) {
++        // Entering the next item can be reported before leaving this one.
++        if self.target.as_ref() == Some(target) {
++            self.target = None;
++        }
++    }
++
++    /// The target to open, if the drag still rests on the item of timer `count`.
++    pub fn held(&mut self, count: u64) -> Option<T> {
++        (count == self.count).then(|| self.target.take()).flatten()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_drag_that_stays_opens_its_window_once() {
++        let mut hover = DragHover::default();
++        let n = hover.enter("a");
++        assert_eq!(hover.held(n), Some("a"));
++        assert_eq!(hover.held(n), None);
++    }
++
++    #[test]
++    fn a_drag_passing_over_items_opens_only_the_one_it_stays_on() {
++        let mut hover = DragHover::default();
++        let a = hover.enter("a");
++        hover.leave(&"a");
++        let b = hover.enter("b");
++        assert_eq!(hover.held(a), None);
++        assert_eq!(hover.held(b), Some("b"));
++    }
++
++    #[test]
++    fn leaving_or_dropping_opens_nothing() {
++        let mut hover = DragHover::default();
++        let n = hover.enter("a");
++        hover.leave(&"a");
++        assert_eq!(hover.held(n), None);
++    }
++
++    #[test]
++    fn coming_back_to_an_item_starts_its_wait_again() {
++        let mut hover = DragHover::default();
++        let first = hover.enter("a");
++        hover.leave(&"a");
++        let second = hover.enter("a");
++        assert_eq!(hover.held(first), None);
++        assert_eq!(hover.held(second), Some("a"));
++    }
++
++    #[test]
++    fn a_late_leave_of_the_previous_item_keeps_the_next_one() {
++        let mut hover = DragHover::default();
++        hover.enter("a");
++        let b = hover.enter("b");
++        hover.leave(&"a");
++        assert_eq!(hover.held(b), Some("b"));
++    }
++}
+diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
+index 7ea0abfe..f05a6397 100644
+--- a/cosmic-applet-minimize/src/lib.rs
++++ b/cosmic-applet-minimize/src/lib.rs
+@@ -3,6 +3,7 @@
+ 
+ mod colors;
+ mod detail;
++mod drag_hover;
+ mod firefox_tabs;
+ mod ignore_file;
+ mod item_width;
+@@ -34,6 +35,7 @@ use cosmic::{
+         cosmic_protocols::toplevel_info::v1::client::zcosmic_toplevel_handle_v1::State as ToplevelState,
+         sctk::reexports::calloop,
+         toplevel_info::ToplevelInfo,
++        wayland_client::Proxy,
+         wayland_protocols::ext::{
+             foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
+             workspace::v1::client::ext_workspace_handle_v1::ExtWorkspaceHandleV1,
+@@ -42,6 +44,7 @@ use cosmic::{
+     desktop::{IconSourceExt, fde},
+     iced::{
+         self, Alignment, Length, Limits, Rectangle, Subscription,
++        clipboard::dnd::DndAction,
+         id::Id as WidgetId,
+         platform_specific::shell::wayland::commands::popup::reposition,
+         theme,
+@@ -49,7 +52,7 @@ use cosmic::{
+         window::{self},
+     },
+     surface,
+-    widget::{autosize::autosize, divider, mouse_area},
++    widget::{autosize::autosize, divider, dnd_destination::DndDestination, mouse_area},
+ };
+ use cosmic_launch::gpu;
+ 
+@@ -165,6 +168,8 @@ struct Minimize {
+     launchers: launcher::Launchers,
+     /// The focused, or last focused, window of each app id.
+     last_focused: HashMap<String, ExtForeignToplevelHandleV1>,
++    /// The window whose item a drag rests on.
++    drag_hover: drag_hover::DragHover<ExtForeignToplevelHandleV1>,
+ }
+ 
+ impl Minimize {
+@@ -908,6 +913,25 @@ impl Minimize {
+             .into()
+     }
+ 
++    /// Wraps a whole taskbar item: a drag that rests on it brings its window to the front.
++    fn drag_target<'a>(
++        item: impl Into<Element<'a, Message>>,
++        handle: &ExtForeignToplevelHandleV1,
++    ) -> Element<'a, Message> {
++        let (enter, leave, drop) = (handle.clone(), handle.clone(), handle.clone());
++        DndDestination::new(item, drag_hover::mime_types())
++            // The same id in every view, or a redraw during a drag would look like another item.
++            .drag_id(u64::from(handle.id().protocol_id()))
++            // Only copy: a drop on the item is ignored, and after a "move" the app the drag came
++            // from could delete what was dragged.
++            .action(DndAction::Copy)
++            .preferred_action(DndAction::Copy)
++            .on_enter(move |_, _, _| Message::DragEnter(enter.clone()))
++            .on_leave(move || Message::DragLeave(leave.clone()))
++            .on_drop(move |_, _| Message::DragLeave(drop.clone()))
++            .into()
++    }
++
+     /// Right-click menu for one window: desktop actions, window state, close.
+     fn menu_view(&self, handle: &ExtForeignToplevelHandleV1) -> Element<'_, Message> {
+         let mut content = column![].padding([8, 0]);
+@@ -1143,6 +1167,11 @@ enum Message {
+     /// Menu entry: pin the window's app to the app tray, or unpin it.
+     MenuTrayPin(ExtForeignToplevelHandleV1, bool),
+     Closed(window::Id),
++    /// Something dragged moved onto the window's item, or off it (or was dropped on it).
++    DragEnter(ExtForeignToplevelHandleV1),
++    DragLeave(ExtForeignToplevelHandleV1),
++    /// `drag_hover::HOLD` after the drag moved onto an item.
++    DragHeld(u64),
+     PreviewEnter(ExtForeignToplevelHandleV1),
+     PreviewLeave(ExtForeignToplevelHandleV1),
+     /// An item's tooltip asks for the preview popup.
+@@ -1421,6 +1450,22 @@ impl cosmic::Application for Minimize {
+                     let _ = tx.send(WaylandRequest::Toplevel(request));
+                 }
+             }
++            Message::DragEnter(handle) => {
++                let n = self.drag_hover.enter(handle);
++                return cosmic::task::future(async move {
++                    tokio::time::sleep(drag_hover::HOLD).await;
++                    cosmic::Action::App(Message::DragHeld(n))
++                });
++            }
++            Message::DragLeave(handle) => self.drag_hover.leave(&handle),
++            Message::DragHeld(n) => {
++                // Unlike a click this never minimizes: the focused window just stays in front.
++                if let Some(handle) = self.drag_hover.held(n)
++                    && let Some(tx) = self.tx.as_ref()
++                {
++                    let _ = tx.send(WaylandRequest::Toplevel(ToplevelRequest::Activate(handle)));
++                }
++            }
+             Message::Close(handle) => {
+                 if let Some(tx) = self.tx.as_ref() {
+                     let _ = tx.send(WaylandRequest::Toplevel(ToplevelRequest::Close(handle)));
+@@ -1860,7 +1905,7 @@ impl cosmic::Application for Minimize {
+             .map(|(index, app)| {
+                 let handle = app.toplevel_info.foreign_toplevel.clone();
+                 let card = self.card(app);
+-                preview::preview_tooltip(
++                let item = preview::preview_tooltip(
+                     window::Id::RESERVED,
+                     preview_side,
+                     Self::item_mouse_area(
+@@ -1888,8 +1933,8 @@ impl cosmic::Application for Minimize {
+                         || self.panel_previews_off(),
+                     Message::PreviewLeave(handle.clone()),
+                     move |action| Message::PreviewOpen(handle.clone(), action),
+-                )
+-                .into()
++                );
++                Self::drag_target(item, &app.toplevel_info.foreign_toplevel)
+             });
+         let overflow_btn = if max_icon_count < apps.len() {
+             let icon = match self.core.applet.anchor {
+@@ -1971,7 +2016,7 @@ impl cosmic::Application for Minimize {
+                 .enumerate()
+                 .map(|(index, app)| {
+                     let handle = app.toplevel_info.foreign_toplevel.clone();
+-                    preview::preview_tooltip(
++                    let item = preview::preview_tooltip(
+                         id,
+                         preview::Side::beside_list(self.core.applet.anchor),
+                         Self::item_mouse_area(
+@@ -1992,8 +2037,8 @@ impl cosmic::Application for Minimize {
+                         !self.options_file.value.hover_preview || self.menu_popup.is_some(),
+                         Message::PreviewLeave(handle.clone()),
+                         move |action| Message::PreviewOpen(handle.clone(), action),
+-                    )
+-                    .into()
++                    );
++                    Self::drag_target(item, &app.toplevel_info.foreign_toplevel)
+                 });
+             return self
+                 .core
+@@ -2009,7 +2054,7 @@ impl cosmic::Application for Minimize {
+             .map(|(index, app)| {
+                 let handle = app.toplevel_info.foreign_toplevel.clone();
+                 let card = self.card(app);
+-                preview::preview_tooltip(
++                let item = preview::preview_tooltip(
+                     id,
+                     preview::Side::away_from(self.core.applet.anchor),
+                     Self::item_mouse_area(
+@@ -2026,8 +2071,8 @@ impl cosmic::Application for Minimize {
+                     self.menu_popup.is_some(),
+                     Message::PreviewLeave(handle.clone()),
+                     move |action| Message::PreviewOpen(handle.clone(), action),
+-                )
+-                .into()
++                );
++                Self::drag_target(item, &app.toplevel_info.foreign_toplevel)
+             });
+         self.core
+             .applet

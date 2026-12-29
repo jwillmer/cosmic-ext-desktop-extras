@@ -64,7 +64,18 @@ panel/e2e.sh /usr/bin/cosmic-panel  # the unpatched panel: "shrink" must fail
 It runs the panel in a nested `cosmic-comp` on an invisible desktop with a small applet that changes
 the size of popups with rounded corners. It needs `sway`.
 
-The taskbar can be tried the same way, by hand, on an invisible COSMIC desktop: headless `sway`, in it
+End-to-end test of dragging a file over the taskbar, not part of `test.sh` (under a minute):
+
+```sh
+taskbar/e2e.sh            # the last build, else the installed taskbar
+taskbar/e2e.sh <binary>   # another build; without patch 0051 "hold" and "minimized" must fail
+```
+
+A virtual mouse drags a file from a window over the item of a covered (or minimized) window and drops it
+there. It also checks that passing over an item quickly, or dropping on it, brings nothing to the front. It
+needs `sway`, `grim` and `python3-gi` with GTK 3.
+
+The rest of the taskbar can be tried the same way, by hand, on an invisible COSMIC desktop: headless `sway`, in it
 `COSMIC_BACKEND=winit cosmic-comp`, and in that `cosmic-settings-daemon` (without it no applet hears of a
 changed setting) and `cosmic-panel`, all with an own `HOME`, `XDG_RUNTIME_DIR` and D-Bus. On an Nvidia card the
 nested compositor leaves popups out of the picture; use another GPU (`WLR_RENDER_DRM_DEVICE` and
@@ -100,7 +111,7 @@ Anything visual or needing a live Wayland session is tested by hand only:
   compositor start time, the watch service across a compositor restart and a logout, the
   restore after a desktop restart with a text console logged in.
 - Show Desktop: the Wayland requests in `main()`.
-- Taskbar: the panel UI, hover previews and live capture, the menu (including "Move to
+- Taskbar: the panel UI except dragging onto an item, hover previews and live capture, the menu (including "Move to
   workspace"), click/middle-click actions.
 - Terminal tab counts: that the real terminal writes the file when titles and tabs change.
 - Files tab counts: that the real file manager writes the file when titles, tabs and items change.

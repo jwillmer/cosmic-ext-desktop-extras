@@ -23,6 +23,9 @@ app icon, the window title and a useful second line.
   ![Live preview of a window when hovering its taskbar item](../docs/media/taskbar-preview.svg)
 
 - **Click** raises a window; click the focused one to minimize it. **Middle-click** closes it.
+- **Drag onto an item**: hold a dragged file, link or text on a window's item for 0.3 s and that
+  window comes to the front, also when it is minimized, so you can drop it there. Dropping on the
+  item itself does nothing.
 - **Right-click menu** with the app's own actions (Firefox: New Window, New Private Window),
   Minimize/Restore, Maximize, Close, and **Move to workspace** to send the window to another
   workspace by name or number. With [Workspace Keeper](../ws-keeper/README.md) installed, the
@@ -123,5 +126,8 @@ the new version in a later release. To get a new release, run:
 - Firefox's tab count can lag up to 15 seconds, because Firefox saves its tab list that often.
 - Two Firefox windows showing the same page title (for example two "New Tab" windows) get no tab
   count.
+
+- Dragging onto the arrow of the overflow popup does not open it: a drag only reaches windows whose
+  item is on the panel.
 
 Technical details: [docs/taskbar.md](../docs/taskbar.md).

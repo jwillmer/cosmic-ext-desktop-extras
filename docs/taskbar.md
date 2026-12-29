@@ -59,6 +59,11 @@ groups windows by app. The patches change the minimize applet (binary
 
 - Click raises a window. Clicking the focused window minimizes it.
 - Middle-click closes the window.
+- A drag that rests on an item for 0.3 s (`drag_hover::HOLD`) activates its window (patch 0051), so a
+  file can be dropped into a covered or minimized window. Each item is a drag destination for files,
+  links and text, with the window's protocol id as its fixed id, because a redraw during the drag would
+  otherwise look like another item. It offers only "copy": a drop on the item is ignored, and after a
+  "move" the app the drag came from could delete the original. Nothing runs while nothing is dragged.
 - Right-click menu: the app's desktop actions (Firefox: New Window / New Private Window), or
   "New window"; then Minimize/Restore, Maximize/Unmaximize, Close window.
 - The menu also has "Move to workspace ›" (patches 0003 and 0015). It switches the same menu to
@@ -379,6 +384,7 @@ taskbar/check.sh --print             the daily check, printed instead of notifie
   to write its session file before a count whose page is gone is cleared.
 - A blank Firefox window with several tabs shows no count until it was matched once on another
   page, e.g. right after the applet starts.
-- Rust unit tests cover tab counts, the ignore file, title shortening, workspace labels, the move
-  capability check, the workspace pins file, the live-preview frame pacing and the side panel badges. The UI, previews and menu are tested by
-  hand. See [testing](testing.md).
+- A drag does not open the overflow popup, so windows in it cannot be reached with a drag.
+- Rust unit tests cover the wait of a drag on an item, tab counts, the ignore file, title shortening, workspace labels, the move
+  capability check, the workspace pins file, the live-preview frame pacing and the side panel badges. `taskbar/e2e.sh` tests
+  dragging a file over the taskbar. The rest of the UI, previews and menu are tested by hand. See [testing](testing.md).
