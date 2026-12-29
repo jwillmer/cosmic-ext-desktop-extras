@@ -106,6 +106,9 @@ With the taskbar, each COSMIC Terminal window shows how many tabs it has: "3 tab
 clipboard. Other apps are left alone, so Ctrl+A in a browser field never overwrites what you copied
 ([how to turn it on](terminal-tabs/README.md#settings)).
 
+**Drop files on a tab.** Drag files from Files onto a Terminal tab and hold them there for a moment: the tab
+opens, so you can drop them into that terminal. Dropping right on the tab also works: the paths go to that tab.
+
 Install: `./install.sh terminal-tabs` · [More about the Terminal](terminal-tabs/README.md)
 
 ### Tray colors

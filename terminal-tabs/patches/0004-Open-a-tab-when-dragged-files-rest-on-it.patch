@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Tue, 29 Dec 2026 23:25:30 +0100
+Subject: [PATCH 4/4] Open a tab when dragged files rest on it
+
+Hold dragged files over a tab for 0.8 s and that tab opens, so the files can be
+dropped into its terminal. Dropping on a tab types the paths into that tab.
+
+diff --git a/src/main.rs b/src/main.rs
+index 3e446e2..d61aa71 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -46,6 +46,7 @@ use std::{
+     process,
+     rc::Rc,
+     sync::{LazyLock, Mutex, atomic::Ordering},
++    time::{Duration, Instant},
+ };
+ use tokio::sync::mpsc;
+ 
+@@ -92,6 +93,11 @@ use clap_lex::RawArgs;
+ 
+ static ICON_CACHE: LazyLock<Mutex<IconCache>> = LazyLock::new(|| Mutex::new(IconCache::new()));
+ 
++/// Drag type of our own tabs, used to reorder them.
++const TAB_DRAG_MIME: &str = "x-cosmic-term/tab";
++/// How long dragged files must rest on a tab before that tab opens, so they can be dropped in it.
++const TAB_HOVER_DURATION: Duration = Duration::from_millis(800);
++
+ pub fn icon_cache_get(name: &'static str, size: u16) -> widget::icon::Icon {
+     let mut icon_cache = ICON_CACHE.lock().unwrap();
+     icon_cache.get(name, size)
+@@ -395,6 +401,15 @@ pub enum Message {
+     DefaultZoomStep(usize),
+     DialogMessage(Box<DialogMessage>), // DialogMessage is huge, so we use a box to make the size of this enum smaller on the stack
+     Drop(Option<(pane_grid::Pane, segmented_button::Entity, DndDrop)>),
++    DndEnterTab(pane_grid::Pane, segmented_button::Entity, Vec<String>),
++    DndExitTab,
++    DndHoverTabTimeout(pane_grid::Pane, segmented_button::Entity),
++    DndDropTab(
++        pane_grid::Pane,
++        segmented_button::Entity,
++        Option<DndDrop>,
++        DndAction,
++    ),
+     Find(bool),
+     FindNext,
+     FindPrevious,
+@@ -538,6 +553,8 @@ pub struct App {
+     shortcut_search_focus: Cell<bool>,
+     shortcut_search_id: widget::Id,
+     shortcut_search_regex: Option<regex::Regex>,
++    /// The tab a drag rests on, and since when: it opens after [`TAB_HOVER_DURATION`].
++    tab_dnd_hover: Option<(pane_grid::Pane, segmented_button::Entity, Instant)>,
+     shortcut_search_value: String,
+     modifiers: Modifiers,
+     #[cfg(feature = "password_manager")]
+@@ -791,6 +808,19 @@ impl App {
+     }
+ 
+     // Call this any time the tab changes
++    /// Focus `pane` and show its tab `entity`.
++    fn activate_pane_tab(
++        &mut self,
++        pane: pane_grid::Pane,
++        entity: segmented_button::Entity,
++    ) -> Task<Message> {
++        self.pane_model.set_focus(pane);
++        if let Some(tab_model) = self.pane_model.active_mut() {
++            tab_model.activate(entity);
++        }
++        Task::batch([self.update_focus(), self.update_title(None)])
++    }
++
+     fn update_title(&mut self, pane: Option<pane_grid::Pane>) -> Task<Message> {
+         let pane = pane.unwrap_or(self.pane_model.focused());
+         if let Some(tab_model) = self.pane_model.panes.get(pane) {
+@@ -1877,6 +1907,7 @@ impl Application for App {
+             dialog_opt: None,
+             terminal_ids,
+             find: false,
++            tab_dnd_hover: None,
+             find_search_id: widget::Id::unique(),
+             find_search_value: String::new(),
+             startup_options: flags.startup_options,
+@@ -2376,6 +2407,37 @@ impl Application for App {
+                 }
+             }
+             Message::Drop(None) => {}
++            Message::DndEnterTab(pane, entity, mimes) => {
++                // Reordering our own tabs is not a drop into a tab.
++                if mimes.iter().all(|m| m != TAB_DRAG_MIME) {
++                    self.tab_dnd_hover = Some((pane, entity, Instant::now()));
++                    return Task::perform(tokio::time::sleep(TAB_HOVER_DURATION), move |()| {
++                        action::app(Message::DndHoverTabTimeout(pane, entity))
++                    });
++                }
++            }
++            Message::DndExitTab => {
++                self.tab_dnd_hover = None;
++            }
++            Message::DndHoverTabTimeout(pane, entity) => {
++                if self.tab_dnd_hover.is_some_and(|(p, e, since)| {
++                    p == pane && e == entity && since.elapsed() >= TAB_HOVER_DURATION
++                }) {
++                    self.tab_dnd_hover = None;
++                    return self.activate_pane_tab(pane, entity);
++                }
++            }
++            Message::DndDropTab(pane, entity, data, _action) => {
++                self.tab_dnd_hover = None;
++                let activate = self.activate_pane_tab(pane, entity);
++                let Some(data) = data else {
++                    return activate;
++                };
++                return Task::batch([
++                    activate,
++                    self.update(Message::Drop(Some((pane, entity, data)))),
++                ]);
++            }
+             Message::Find(find) => {
+                 self.find = find;
+                 if find {
+@@ -3379,13 +3441,20 @@ impl Application for App {
+                 tab_column = tab_column.push(
+                     widget::container(
+                         widget::tab_bar::horizontal(tab_model)
+-                            .enable_tab_drag(String::from("x-cosmic-term/tab"))
++                            .enable_tab_drag(String::from(TAB_DRAG_MIME))
+                             .on_reorder(move |event| Message::ReorderTab(pane, event))
+                             .tab_drag_threshold(25.)
+                             .button_height(32)
+                             .button_spacing(space_xxs)
+                             .on_activate(Message::TabActivate)
+-                            .on_close(|entity| Message::TabClose(Some(entity))),
++                            .on_close(|entity| Message::TabClose(Some(entity)))
++                            .on_dnd_enter(move |entity, mimes| {
++                                Message::DndEnterTab(pane, entity, mimes)
++                            })
++                            .on_dnd_leave(|_| Message::DndExitTab)
++                            .on_dnd_drop(move |entity, data: Option<DndDrop>, action| {
++                                Message::DndDropTab(pane, entity, data, action)
++                            }),
+                     )
+                     .class(style::Container::Custom(Box::new(|theme| {
+                         let cosmic = theme.cosmic();

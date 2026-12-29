@@ -29,6 +29,15 @@ otherwise. User overview: [terminal-tabs/README.md](../terminal-tabs/README.md).
   copies every selection in every app, so Ctrl+A in a browser field to clear it overwrites the
   clipboard you were about to paste.
 
+### Drop files on a tab
+
+- Patch 0004. The tab bar gets drag handlers: `on_dnd_enter` starts a 0.8 s timer
+  (`TAB_HOVER_DURATION`) for that pane and tab; when it fires and the drag is still on the same tab,
+  the pane gets focus and the tab opens. Leaving the tab bar (`on_dnd_leave`) cancels it.
+- A drag of our own tabs (mime `x-cosmic-term/tab`, used to reorder them) never starts the timer.
+- `on_dnd_drop` on a tab opens it and pastes the dropped paths there, the same way a drop on the
+  terminal area does (`Message::Drop`, shell-quoted paths).
+
 ## Installed files
 
 `terminal-tabs/build.sh` (run by `./install.sh terminal-tabs`) installs:
