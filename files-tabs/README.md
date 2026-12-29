@@ -144,12 +144,6 @@ Stock COSMIC Files has no custom folder icons yet; these requests track
 it: [cosmic-files #591](https://github.com/pop-os/cosmic-files/issues/591) and
 [cosmic-files #1427](https://github.com/pop-os/cosmic-files/issues/1427) (closed as a duplicate).
 
-## Drag onto a tab
-
-Hold dragged files over another tab and that tab opens after 0.8 s, so you can drop them into its folder.
-Stock Files waits 1.6 s. Folders inside the view keep the 1.6 s, so a drag across the view does not
-open every folder it passes. Moving off the tab before the time is up cancels it.
-
 ## Install
 
 ```sh

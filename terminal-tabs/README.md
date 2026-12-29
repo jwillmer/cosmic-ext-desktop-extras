@@ -12,11 +12,6 @@ It also has an optional **copy on select**: text you select with the mouse goes 
 clipboard, ready for Ctrl+V anywhere. Only selections in the terminal are copied, so Ctrl+A in a
 browser field never overwrites your clipboard.
 
-**Drop files on a tab.** Drag files from Files onto a tab of the terminal and hold them there for
-0.8 s: that tab opens, and you can drop the files into it. Dropping right on the tab works too and
-types their paths into that tab. Stock COSMIC Terminal always puts dropped paths into the tab that
-is already open.
-
 The tab counts are only useful together with the Taskbar.
 
 ## Install
