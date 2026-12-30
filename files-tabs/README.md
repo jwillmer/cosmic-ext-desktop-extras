@@ -1,6 +1,7 @@
 # Files: photo folders, transfer queue, 7z archives, tab counts
 
-Blog posts: [a transfer queue for COSMIC Files](https://jwillmer.de/blog/projects/cosmic-files-transfer-queue.html) ·
+Blog posts: [zip files like folders, and photo folders](https://jwillmer.de/blog/projects/cosmic-files-zip-photo-folders.html) ·
+[a transfer queue for COSMIC Files](https://jwillmer.de/blog/projects/cosmic-files-transfer-queue.html) ·
 [folders with their own icons](https://jwillmer.de/blog/projects/cosmic-text-editor-find-and-folder-icons.html)
 
 Lets the [Taskbar](../taskbar/README.md) show what each COSMIC Files window holds: "2 tabs" when

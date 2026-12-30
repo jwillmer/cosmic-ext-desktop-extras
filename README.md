@@ -5,7 +5,8 @@ Blog posts: [why and how it was built](https://jwillmer.de/blog/projects/cosmic-
 [the Text Editor](https://jwillmer.de/blog/projects/cosmic-text-editor.html) ·
 [writing Markdown in the Text Editor](https://jwillmer.de/blog/projects/cosmic-text-editor-writing-markdown.html) ·
 [Find like Notepad++ and folder icons](https://jwillmer.de/blog/projects/cosmic-text-editor-find-and-folder-icons.html) ·
-[a transfer queue for Files](https://jwillmer.de/blog/projects/cosmic-files-transfer-queue.html)
+[a transfer queue for Files](https://jwillmer.de/blog/projects/cosmic-files-transfer-queue.html) ·
+[zip files like folders, and photo folders](https://jwillmer.de/blog/projects/cosmic-files-zip-photo-folders.html)
 
 A Windows-style taskbar and a Markdown notes editor for the COSMIC™ desktop on Pop!_OS, plus a
 few small helpers.
@@ -344,8 +345,10 @@ Questions and problems with this repo belong in [its own issues](https://github.
 | A list of transfers that survives a restart | [cosmic-files #2189](https://github.com/pop-os/cosmic-files/issues/2189) (asks for more than this repo does) |
 | 7z and RAR archives in Files | [cosmic-files #1009](https://github.com/pop-os/cosmic-files/issues/1009) |
 | A folder's own icon in Files | [cosmic-files #591](https://github.com/pop-os/cosmic-files/issues/591), [cosmic-files #1427](https://github.com/pop-os/cosmic-files/issues/1427) (closed as a duplicate) |
+| Panel and dock survive a popup that gets smaller | [cosmic-panel #700](https://github.com/pop-os/cosmic-panel/issues/700) (also covers crashes that this repo does not fix) |
 
 Overview for the COSMIC community: [Show and tell discussion](https://github.com/pop-os/cosmic-epoch/discussions/4002).
+All posts and comments with their dates: [docs/posts.md](docs/posts.md).
 
 ## Credits and license
 

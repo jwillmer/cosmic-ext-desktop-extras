@@ -16,6 +16,7 @@ and how to install it, start at the [main README](../README.md).
 | [show-desktop.md](show-desktop.md) | Show Desktop: minimize/restore logic, the Super+D shortcut |
 | [patch-series.md](patch-series.md) | How the patches on System76's code are kept, which upstream commit a build uses, and how the patches move to a new COSMIC version |
 | [testing.md](testing.md) | `./test.sh`, what the tests cover and what is tested by hand |
+| [posts.md](posts.md) | Release announcements, and issues and comments in COSMIC's and other projects, with date and link |
 
 Internal names are older than the folder names and stay as they are: the taskbar's binaries are
 `cosmic-applet-minimize-ws` and `cosmic-app-list-ws`, its settings live in
