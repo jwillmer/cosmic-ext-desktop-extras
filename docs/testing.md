@@ -17,7 +17,7 @@ It runs, in order:
 4. The taskbar patch series applied to the installed `cosmic-applets` commit, then
    `cargo test --release -q -p cosmic-applet-minimize -p cosmic-app-list`.
 5. The terminal-tabs patch series applied to the installed `cosmic-term` commit, then
-   `cargo test --release -q tab_publisher`.
+   `cargo test --release -q -- tab_publisher cell_fit`.
 6. The files-tabs patch series applied to the installed `cosmic-files` commit, then
    `cargo test --release -q --lib -- tab_publisher dir_icon operation sevenzip archive`. The 7z tests
    skip themselves when 7-Zip is not installed.
@@ -91,6 +91,7 @@ nested compositor leaves popups out of the picture; use another GPU (`WLR_RENDER
 | App List | patches `0005` and `0013` (`taskbar_hide.rs`) | which apps hide: a window on an active workspace (any workspace group) hides, pinned without windows stays, ignored apps stay, missing workspace info counts as shown, disabled hides nothing; pinned index mapping past hidden items; the ignore file; overflow and popup sizes, panel/popup split and pinned index exhaustive over every hidden mask up to 7 items, equal to upstream with nothing hidden; taskbar liveness from the pid file and `/proc` |
 | Panel fix | patch `0001` (`popup.rs`), `panel/e2e.sh` | the corner limit: half of the smaller side, odd and empty sizes, each corner on its own, no limit without a size; a popup that shrinks, grows or keeps its size, with and without rounded corners, leaves the panel running |
 | Terminal tab counts | patch `0002` (`tab_publisher.rs`) | JSON output and escaping, written file, skip unchanged, rewrite changed, file removed on drop |
+| Terminal symbols on the grid | patch `0004` (`cell_fit.rs`) | rows with emoji, arrows, CJK and mixed text are as wide as their cells, normal and bold; only wide emoji change their font |
 | Files tab counts | patch `0001` (`tab_publisher.rs`) | JSON output and escaping; coalescing with an injected clock: first change at once, unchanged skipped, change after the interval at once, only the latest change within the interval written at the deadline, a change reverted within the interval dropped; writer thread: written file (atomic, no temp file left), unchanged counts and title not rewritten, changed counts and title rewritten, nothing written without a title, file removed on window close and on drop |
 | Files transfer queue | patches `0003`, `0004` (`operation/queue.rs`, `transfer.rs`, `recursive.rs`) | one at a time within and between windows, order, start now, pause, cancel; journal states, continuing copies only the rest, missing source or target is an error, only own partial files removed, changed originals kept, a file never replaced by itself, more small files than may be open at once, damaged copy found by the CRC check |
 | Files small files | patch `0011` (`operation/small.rs`, `recursive.rs`) | content, time and permissions kept, with and without the CRC check; existing targets, links, large files, same-disk moves and a paused transfer left to the normal copy; a file reached twice and targets of the same name copied in turn |

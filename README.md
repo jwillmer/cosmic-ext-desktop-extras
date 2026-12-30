@@ -109,6 +109,9 @@ With the taskbar, each COSMIC Terminal window shows how many tabs it has: "3 tab
 clipboard. Other apps are left alone, so Ctrl+A in a browser field never overwrites what you copied
 ([how to turn it on](terminal-tabs/README.md#settings)).
 
+**Symbols in line.** Emoji, arrows and Asian text no longer push the rest of a row sideways, so borders in
+terminal programs stay straight.
+
 Install: `./install.sh terminal-tabs` · [More about the Terminal](terminal-tabs/README.md)
 
 ### Tray colors
@@ -295,7 +298,7 @@ known limits.
 | Page | For |
 |---|---|
 | [taskbar/README.md](taskbar/README.md) | Taskbar features and settings |
-| [terminal-tabs/README.md](terminal-tabs/README.md) | Terminal tab counts, copy on select |
+| [terminal-tabs/README.md](terminal-tabs/README.md) | Terminal tab counts, copy on select, symbols in line |
 | [files-tabs/README.md](files-tabs/README.md) | Files tab counts, transfer queue, photo folders, 7z archives and folder icons |
 | [tray-colors/README.md](tray-colors/README.md) | Tray colors |
 | [panel/README.md](panel/README.md) | Panel fix |

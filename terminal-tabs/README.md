@@ -12,6 +12,9 @@ It also has an optional **copy on select**: text you select with the mouse goes 
 clipboard, ready for Ctrl+V anywhere. Only selections in the terminal are copied, so Ctrl+A in a
 browser field never overwrites your clipboard.
 
+It also keeps **symbols in line**: emoji, arrows and Chinese, Japanese or Korean text no longer push the rest of the
+row sideways, so borders in programs like `htop`, `lazygit` or a terminal multiplexer stay straight.
+
 The tab counts are only useful together with the Taskbar.
 
 ## Install
@@ -46,6 +49,7 @@ terminals started after the install. Middle-click paste works as before either w
 
 - Tabs of split panes are added up.
 - Two terminal windows with exactly the same title get no count.
+- Emoji with a skin tone, and flags, still shift the rest of their row.
 - A COSMIC update needs no rebuild: it is always built from the tested version. `./install.sh --update`
   brings new releases, which move the patches to newer COSMIC versions.
 
