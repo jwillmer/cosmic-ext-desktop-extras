@@ -40,7 +40,7 @@ Add-ons for the COSMIC desktop on Pop!_OS 24.04, installed per user:
 | Tool name | Folder | Kind | What it does |
 |---|---|---|---|
 | `taskbar` | `taskbar/` | Rust, patches on `pop-os/cosmic-applets` | Windows-style taskbar (patched "Minimized Windows" applet) and a patched App List |
-| `terminal-tabs` | `terminal-tabs/` | Rust, patches on `pop-os/cosmic-term` | Terminal writes tab counts for the taskbar; optional copy on select |
+| `terminal-tabs` | `terminal-tabs/` | Rust, patches on `pop-os/cosmic-term` | Terminal writes tab counts for the taskbar; optional copy on select; symbols stay on the character grid |
 | `files-tabs` | `files-tabs/` | Rust, patches on `pop-os/cosmic-files` | Files writes tab and item counts for the taskbar; transfer queue, 7z archives, photo folders |
 | `tray-colors` | `tray-colors/` | Rust, patch on `pop-os/cosmic-applets` | Tray icons keep their colours |
 | `panel` | `panel/` | Rust, patch on `pop-os/cosmic-panel` | Panel and dock survive a popup with rounded corners that gets smaller |

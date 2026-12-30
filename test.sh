@@ -28,7 +28,7 @@ CACHE="${XDG_CACHE_HOME:-$HOME/.cache}"
 "$R/lib/patchset.sh" "$R/taskbar" apply
 (cd "$CACHE/minimize-ws/cosmic-applets" && cargo test --release -q -p cosmic-applet-minimize -p cosmic-app-list)
 "$R/lib/patchset.sh" "$R/terminal-tabs" apply
-(cd "$CACHE/term-tabs/cosmic-term" && cargo test --release -q tab_publisher)
+(cd "$CACHE/term-tabs/cosmic-term" && cargo test --release -q -- tab_publisher cell_fit)
 "$R/lib/patchset.sh" "$R/files-tabs" apply
 (cd "$CACHE/files-tabs/cosmic-files" && cargo test --release -q --lib)
 "$R/lib/patchset.sh" "$R/tray-colors" apply

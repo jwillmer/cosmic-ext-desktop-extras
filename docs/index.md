@@ -100,6 +100,9 @@ With the taskbar, each Files window also shows "2 tabs" or "14 items".
 With the taskbar, each COSMIC Terminal window shows how many tabs it has: "3 tabs". Optional: text selected with
 the mouse goes straight to the clipboard, without touching other apps.
 
+Emoji, arrows and Asian text no longer push the rest of a row sideways, so borders in terminal programs stay
+straight.
+
 [More about the Terminal](https://github.com/jwillmer/cosmic-ext-desktop-extras/blob/main/terminal-tabs/README.md)
 
 ## Tray colors

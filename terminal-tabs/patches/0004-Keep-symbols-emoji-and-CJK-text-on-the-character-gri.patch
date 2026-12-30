@@ -1,0 +1,292 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patchset <patchset@localhost>
+Date: Wed, 30 Dec 2026 12:24:28 +0100
+Subject: [PATCH 4/4] Keep symbols, emoji and CJK text on the character grid
+
+A character the terminal font lacks comes from another font and kept that font's
+width, so everything after it in the row moved sideways. Each such character is now
+measured once and gets the letter spacing it needs to fill its cells. Wide emoji
+always use the colour font instead of a text font's outline in some places.
+
+diff --git a/src/cell_fit.rs b/src/cell_fit.rs
+new file mode 100644
+index 0000000..17df497
+--- /dev/null
++++ b/src/cell_fit.rs
+@@ -0,0 +1,206 @@
++//! Keeps symbols, emoji and CJK text on the character grid.
++//!
++//! A character the terminal font lacks comes from another font, with that font's width. cosmic-text
++//! only rounds it to a fraction of a pixel, so everything after it in the row moves sideways. Here
++//! each such character is measured once and then gets the letter spacing it needs to fill its cells.
++
++use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
++use std::collections::HashMap;
++
++/// Differences below this many pixels are left alone.
++const TOLERANCE: f32 = 0.01;
++/// Unusual text (a file with every CJK character) must not grow the cache without end.
++const MAX_ENTRIES: usize = 8192;
++
++#[derive(Default)]
++pub struct CellFit {
++    /// Letter spacing in em by text, weight and number of cells.
++    spacing: HashMap<(String, u16, u8), f32>,
++    measure: Option<Buffer>,
++}
++
++impl CellFit {
++    /// Forget everything: the font, its size or the cell width changed.
++    pub fn clear(&mut self) {
++        self.spacing.clear();
++        self.measure = None;
++    }
++
++    /// The letter spacing (em) that makes `text` exactly `cells` cells wide, `None` if it already is.
++    pub fn spacing(
++        &mut self,
++        font_system: impl FnOnce(&mut dyn FnMut(&mut FontSystem)),
++        text: &str,
++        attrs: &Attrs,
++        cells: u8,
++        metrics: Metrics,
++        cell_width: f32,
++    ) -> Option<f32> {
++        let key = (text.to_string(), attrs.weight.0, cells);
++        let spacing = match self.spacing.get(&key) {
++            Some(spacing) => *spacing,
++            None => {
++                let buffer = self.measure.get_or_insert_with(|| {
++                    let mut buffer = Buffer::new_empty(metrics);
++                    buffer.set_wrap(Wrap::None);
++                    buffer
++                });
++                let mut spacing = 0.0;
++                font_system(&mut |font_system| {
++                    spacing = measure(buffer, font_system, text, attrs, cell_width, cells);
++                });
++                if self.spacing.len() >= MAX_ENTRIES {
++                    self.spacing.clear();
++                }
++                self.spacing.insert(key, spacing);
++                spacing
++            }
++        };
++        (spacing != 0.0).then_some(spacing)
++    }
++}
++
++fn measure(
++    buffer: &mut Buffer,
++    font_system: &mut FontSystem,
++    text: &str,
++    attrs: &Attrs,
++    cell_width: f32,
++    cells: u8,
++) -> f32 {
++    let mut glyphs = |monospace_width| -> Vec<(f32, f32)> {
++        buffer.set_monospace_width(monospace_width);
++        buffer.set_text(text, attrs, Shaping::Advanced, None);
++        let layout = buffer.line_layout(font_system, 0);
++        layout
++            .and_then(|lines| lines.first())
++            .map(|line| line.glyphs.iter().map(|g| (g.font_size, g.w)).collect())
++            .unwrap_or_default()
++    };
++    // Without a monospace width the advances are exact, with one they are rounded, but only then
++    // the glyphs have the size they are drawn at.
++    let exact = glyphs(None);
++    let drawn = glyphs(Some(cell_width));
++    let wanted = f32::from(cells) * cell_width;
++    let rounded: f32 = drawn.iter().map(|(_, width)| width).sum();
++    let size: f32 = drawn.iter().map(|(size, _)| size).sum();
++    if size <= 0.0 || (wanted - rounded).abs() < TOLERANCE {
++        return 0.0;
++    }
++    let width: f32 = exact
++        .iter()
++        .zip(&drawn)
++        .map(|((font_size, width), (size, _))| width / font_size * size)
++        .sum();
++    // The spacing counts once per glyph, times the size the glyph is drawn at.
++    (wanted - width) / size
++}
++
++/// Emoji always come from the colour font. Left to the fallback, the same emoji is a thin outline
++/// from a text font in one place and in colour in another, depending on its weight.
++pub fn emoji_attrs<'a>(c: char, wide: bool, attrs: Attrs<'a>) -> Attrs<'a> {
++    if wide && matches!(c, '\u{2300}'..='\u{2BFF}' | '\u{1F000}'..='\u{1FAFF}') {
++        // The font has one weight; asking for bold would skip it.
++        attrs
++            .family(Family::Name("Noto Color Emoji"))
++            .weight(Weight::NORMAL)
++    } else {
++        attrs
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use cosmic_text::AttrsList;
++
++    const SIZE: f32 = 14.0;
++
++    fn cell_width(font_system: &mut FontSystem) -> f32 {
++        let mut buffer = Buffer::new_empty(Metrics::new(SIZE, 20.0));
++        buffer.set_text(
++            " ",
++            &Attrs::new().family(Family::Monospace),
++            Shaping::Advanced,
++            None,
++        );
++        buffer.line_layout(font_system, 0).unwrap()[0].w
++    }
++
++    /// The width of a whole row in which every non-ASCII character got its spacing.
++    fn row_width(font_system: &mut FontSystem, row: &[(char, u8)], bold: bool) -> (f32, f32) {
++        let cell = cell_width(font_system);
++        let metrics = Metrics::new(SIZE, 20.0);
++        let mut base = Attrs::new().family(Family::Monospace);
++        if bold {
++            base = base.weight(Weight::BOLD);
++        }
++        let mut fit = CellFit::default();
++        let (mut text, mut list) = (String::new(), AttrsList::new(&base));
++        for &(c, cells) in row {
++            let start = text.len();
++            text.push(c);
++            if !c.is_ascii() {
++                let mut attrs = emoji_attrs(c, cells == 2, base.clone());
++                let spacing = fit.spacing(
++                    |f| f(font_system),
++                    &text[start..],
++                    &attrs,
++                    cells,
++                    metrics,
++                    cell,
++                );
++                if let Some(spacing) = spacing {
++                    attrs = attrs.letter_spacing(spacing);
++                }
++                list.add_span(start..text.len(), &attrs);
++            }
++        }
++        let mut buffer = Buffer::new_empty(metrics);
++        buffer.set_wrap(Wrap::None);
++        buffer.set_monospace_width(Some(cell));
++        buffer.set_text("", &base, Shaping::Advanced, None);
++        buffer.lines[0].set_text(text, cosmic_text::LineEnding::default(), list);
++        let width = buffer.line_layout(font_system, 0).unwrap()[0].w;
++        let cells: u32 = row.iter().map(|&(_, cells)| u32::from(cells)).sum();
++        (width, cells as f32 * cell)
++    }
++
++    #[test]
++    fn rows_with_symbols_are_as_wide_as_their_cells() {
++        let mut font_system = FontSystem::new();
++        let rows: [&[(char, u8)]; 5] = [
++            &[('❓', 2), (' ', 1), ('N', 1)],
++            &[
++                ('⏰', 2),
++                ('0', 1),
++                (':', 1),
++                ('1', 1),
++                ('⏳', 2),
++                ('✅', 2),
++            ],
++            &[('⏵', 1), ('⏵', 1), (' ', 1), ('←', 1), ('▶', 1), ('✓', 1)],
++            &[('日', 2), ('本', 2), ('語', 2), (' ', 1), ('한', 2)],
++            &[('🚀', 2), ('│', 1), ('─', 1), ('é', 1)],
++        ];
++        for row in rows {
++            for bold in [false, true] {
++                let (width, wanted) = row_width(&mut font_system, row, bold);
++                assert!(
++                    (width - wanted).abs() < 0.2,
++                    "{row:?} bold={bold}: {width} px instead of {wanted} px"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn only_wide_emoji_change_their_font() {
++        let base = Attrs::new().family(Family::Monospace).weight(Weight::BOLD);
++        let emoji = emoji_attrs('❓', true, base.clone());
++        assert_eq!(emoji.family, Family::Name("Noto Color Emoji"));
++        assert_eq!(emoji.weight, Weight::NORMAL);
++        assert_eq!(emoji_attrs('✓', false, base.clone()), base);
++        assert_eq!(emoji_attrs('日', true, base.clone()), base);
++    }
++}
+diff --git a/src/main.rs b/src/main.rs
+index 3e446e2..9fa1646 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -53,6 +53,7 @@ use config::{
+     AppTheme, CONFIG_VERSION, ColorScheme, ColorSchemeId, ColorSchemeKind, Config, Profile,
+     ProfileId,
+ };
++mod cell_fit;
+ mod config;
+ mod mouse_reporter;
+ 
+diff --git a/src/terminal.rs b/src/terminal.rs
+index 5518ce7..4752e5b 100644
+--- a/src/terminal.rs
++++ b/src/terminal.rs
+@@ -40,6 +40,7 @@ use tokio::sync::mpsc;
+ pub use alacritty_terminal::grid::Scroll as TerminalScroll;
+ 
+ use crate::{
++    cell_fit::{CellFit, emoji_attrs},
+     config::{ColorSchemeKind, Config as AppConfig, ProfileId},
+     menu::MenuState,
+     mouse_reporter::MouseReporter,
+@@ -255,6 +256,7 @@ pub struct Terminal {
+     pub active_hyperlink_id: Option<String>,
+     bold_font_weight: Weight,
+     buffer: Arc<Buffer>,
++    cell_fit: CellFit,
+     is_focused: bool,
+     colors: Colors,
+     default_attrs: Attrs<'static>,
+@@ -355,6 +357,7 @@ impl Terminal {
+             regex_matches: Vec::new(),
+             bold_font_weight: Weight(bold_font_weight),
+             buffer: Arc::new(buffer),
++            cell_fit: CellFit::default(),
+             colors,
+             context_menu: None,
+             default_attrs,
+@@ -749,6 +752,7 @@ impl Terminal {
+     }
+ 
+     pub fn update_cell_size(&mut self) {
++        self.cell_fit.clear();
+         let default_attrs = self.default_attrs.clone();
+         let (cell_width, cell_height) = {
+             let mut font_system = font_system().write().unwrap();
+@@ -988,6 +992,21 @@ impl Terminal {
+                         //TODO: automatically use fake italic
+                         attrs = attrs.cache_key_flags(CacheKeyFlags::FAKE_ITALIC);
+                     }
++                    // Characters from other fonts have other widths: fit them to their cells
++                    if !text[start..end].is_ascii() {
++                        let wide = indexed.cell.flags.contains(Flags::WIDE_CHAR);
++                        attrs = emoji_attrs(indexed.cell.c, wide, attrs);
++                        if let Some(spacing) = self.cell_fit.spacing(
++                            |measure| measure(font_system().write().unwrap().raw()),
++                            &text[start..end],
++                            &attrs,
++                            if wide { 2 } else { 1 },
++                            buffer.metrics(),
++                            self.size.cell_width,
++                        ) {
++                            attrs = attrs.letter_spacing(spacing);
++                        }
++                    }
+                     if attrs != attrs_list.defaults() {
+                         attrs_list.add_span(start..end, &attrs);
+                     }
