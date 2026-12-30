@@ -14,7 +14,7 @@ System76. COSMIC is a trademark of System76; see its <a href="https://github.com
 <p class="lead">See every window on your workspace at a glance with live previews and move windows
 between workspaces from a right-click. Write Markdown like in Obsidian or Typora and see it
 rendered live, in plain files and inside COSMIC's own editor. Copy files in a queue that
-continues after a restart. Plus windows that stay on their workspaces across logins and Super+D to show the desktop. For COSMIC on Pop!_OS 24.04
+continues after a restart, and look into zip files like folders. Plus windows that stay on their workspaces across logins and Super+D to show the desktop. For COSMIC on Pop!_OS 24.04
 (Wayland).</p>
 
 <div class="hero"><img src="media/hero.svg" width="1280" height="220" alt="The COSMIC panel with the taskbar, coloured tray icons and clock"></div>
@@ -73,6 +73,14 @@ original.
 
 **Fast with many small files.** 1,000 files of 8 KB to a network share take about 4 seconds instead of 29.
 
+**Photo folders.** Switch a folder of pictures to a large grid by right click, and it stays that way: every folder
+remembers its view. Look through the pictures in a large preview, mark the best ones with one key, and copy or
+move them together.
+
+**Zip and tar like folders.** Double-click a zip or tar to look inside without extracting, open single files, or copy them out.
+
+![COSMIC Files inside a zip file in list view: the path bar shows the zip like a folder, the list shows a folder and photos with thumbnails, and the right-click menu offers Extract all and Open in archive manager, with Paste turned off](media/files-archive.svg)
+
 **7z, RAR and ISO.** Create 7z archives with a password, test them for errors, and open 7z, RAR and ISO files.
 Needs the `7zip` package.
 
@@ -102,6 +110,13 @@ monochrome icon.
 ![Tray icons before and after](media/tray-colors.svg)
 
 [More about tray colors](https://github.com/jwillmer/cosmic-ext-desktop-extras/blob/main/tray-colors/README.md)
+
+## Panel fix
+
+Panel and dock stay when a popup with rounded corners gets smaller. Without the fix they can
+vanish until the panel is restarted.
+
+[More about the panel fix](https://github.com/jwillmer/cosmic-ext-desktop-extras/blob/main/panel/README.md)
 
 ## Text Editor
 

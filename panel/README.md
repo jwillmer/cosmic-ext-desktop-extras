@@ -7,7 +7,8 @@ CPU core busy and fills the log, and nothing restarts it.
 ## What changes
 
 - A popup's corners are never rounder than its current size allows, also while it shrinks.
-- Everything else about the panel stays as it is.
+- Everything else about the panel stays as it is. That includes the rounded corners of the panel and the dock
+  themselves: if those cause the crash, for example on leaving fullscreen, this patch does not prevent it.
 
 ## Upstream
 

@@ -240,7 +240,8 @@ Workspace Keeper and Show Desktop need only Python 3, which Pop!_OS already has.
 
 ## Requirements
 
-- **Tested on Pop!_OS 24.04 with COSMIC.**
+- **Tested on Pop!_OS 24.04 with COSMIC 1.12.** With an older COSMIC the patched tools refuse to build: update
+  the system first.
 - Other distributions with COSMIC are untested. The patched tools compare the installed COSMIC
   version from the apt package (`cosmic-applets`, `cosmic-term`, `cosmic-files`, `cosmic-panel`, `cosmic-edit`)
   with the one they were tested on, so they need a Debian-style COSMIC install.
